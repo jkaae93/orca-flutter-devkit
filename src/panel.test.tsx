@@ -1,0 +1,326 @@
+import { browserIconPath } from './browser-icons'
+import {
+  afterEach,
+  assert,
+  mockHost,
+  mount,
+  test,
+  type TestPanel
+} from 'orca/testing'
+import * as panelModule from './panel'
+import type { FlutterState } from './protocol'
+
+let panel: TestPanel | undefined
+afterEach(() => panel?.unmount())
+
+function makeState(overrides: Partial<FlutterState> = {}): FlutterState {
+  return {
+    project: {
+      workspaceId: 'ws-1',
+      workspaceName: 'my_flutter_app',
+      workspacePath: '/repo/my_flutter_app',
+      isFlutterProject: true,
+      packageName: 'my_flutter_app',
+      activeTerminalId: null,
+      running: false
+    },
+    devices: [
+      {
+        id: 'macos',
+        name: 'macOS',
+        targetPlatform: 'darwin',
+        emulator: false,
+        sdk: 'macOS 15'
+      }
+    ],
+    selectedDeviceId: 'macos',
+    issues: [
+      {
+        id: '1',
+        severity: 'warning',
+        code: 'unused_import',
+        message: "Unused import: 'dart:async'.",
+        file: 'lib/main.dart',
+        line: 1,
+        column: 8
+      }
+    ],
+    symbolCount: 1,
+    dependencies: [{ name: 'riverpod', version: '^2.6.1', dev: false }],
+    arbFiles: [
+      {
+        file: 'lib/l10n/app_ko.arb',
+        locale: 'ko',
+        keyCount: 10,
+        missingKeys: ['retry']
+      }
+    ],
+    hasCodeGraph: true,
+    openSpec: {
+      present: true,
+      changes: [],
+      specs: [
+        {
+          name: 'app-config',
+          path: 'openspec/specs/app-config/spec.md',
+          requirementCount: 3
+        }
+      ],
+      archivedCount: 2
+    },
+    analyzing: false,
+    lastAnalyzedAt: 1700000000000,
+    lastError: null,
+    formatOnSave: true,
+    navDisplayMode: 'icon-only',
+    ...overrides
+  }
+}
+
+test('renders Flutter workspace state and opens file on issue press', async () => {
+  const openedPaths: string[] = []
+  let runPressed = false
+
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({
+        symbols: [
+          {
+            id: 'lib/home_page.dart:3:class:HomePage',
+            name: 'HomePage',
+            kind: 'class',
+            file: 'lib/home_page.dart',
+            line: 3,
+            detail: 'extends StatefulWidget'
+          }
+        ],
+        total: 1
+      }),
+      'flutter.run': () => {
+        runPressed = true
+        return { terminalId: 'term-1', command: 'flutter run -d macos' }
+      },
+      'flutter.openFile': (input: unknown) => {
+        const { path } = input as { path: string }
+        openedPaths.push(path)
+        return { opened: true }
+      }
+    }
+  })
+
+  panel = await mount(panelModule, { host })
+
+  assert.ok(panel.find({ text: /my_flutter_app/ }))
+  assert.ok(panel.find({ role: 'button', text: 'Run' }))
+
+  await panel.press({ role: 'button', text: 'Run' })
+  assert.equal(runPressed, true)
+
+  await panel.press({ label: 'Classes' })
+  await panel.type({ label: 'Go to class or symbol' }, 'Home')
+  await panel.selectItem(
+    { label: 'Dart classes and symbols' },
+    'sym:lib/home_page.dart:3:class:HomePage'
+  )
+  assert.deepEqual(openedPaths, ['lib/home_page.dart'])
+
+  await panel.press({ label: 'Analyze' })
+  await panel.press({ text: /Unused import/ })
+  assert.deepEqual(openedPaths, ['lib/home_page.dart', 'lib/main.dart'])
+
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('updates controls when worker broadcasts running state', async () => {
+  let hotReloaded = false
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'flutter.hotReload': () => {
+        hotReloaded = true
+        return { ok: true }
+      }
+    }
+  })
+
+  panel = await mount(panelModule, { host })
+
+  await panel.post(
+    'flutter.stateChanged',
+    makeState({
+      project: {
+        workspaceId: 'ws-1',
+        workspaceName: 'my_flutter_app',
+        workspacePath: '/repo/my_flutter_app',
+        isFlutterProject: true,
+        packageName: 'my_flutter_app',
+        activeTerminalId: 'term-1',
+        running: true
+      }
+    })
+  )
+
+  assert.ok(panel.find({ text: 'Running' }))
+  assert.ok(panel.find({ role: 'button', text: 'Stop' }))
+
+  await panel.press({ role: 'button', text: 'Hot Reload' })
+  assert.equal(hotReloaded, true)
+
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('renders Korean menu labels when Orca locale is ko', async () => {
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState({ navDisplayMode: 'icon-label' }),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 })
+    }
+  })
+
+  panel = await mount(panelModule, { host, locale: 'ko-KR' })
+  assert.ok(panel.find({ text: '실행' }))
+  assert.ok(panel.find({ text: '클래스' }))
+  assert.ok(panel.find({ text: '설정' }))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('switches debugger, tests and Logcat within the same Run panel', async () => {
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'ide.request': (input: unknown) => {
+        const { action } = input as { action: string }
+        if (action === 'state') return { runs: [], tests: [] }
+        return action === 'profiles' ? [] : null
+      },
+      'review.logs': () => null,
+      'review.list': () => []
+    }
+  })
+  panel = await mount(panelModule, { host })
+  const picker = { label: 'Run tools' }
+  await panel.select(picker, 'session')
+  assert.ok(panel.find({ label: 'Saved profiles' }))
+  await panel.select(picker, 'tests')
+  assert.ok(panel.find({ label: 'Test file' }))
+  await panel.select(picker, 'logcat')
+  assert.ok(panel.find({ text: 'Refresh devices' }))
+  await panel.select(picker, 'run')
+  assert.ok(panel.find({ role: 'button', text: 'Run' }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('discovers and runs a test with coverage from the existing Flutter panel', async () => {
+  const calls: { action: string; [key: string]: unknown }[] = []
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'ide.request': (input: unknown) => {
+        const q = input as (typeof calls)[number]
+        calls.push(q)
+        switch (q.action) {
+          case 'state':
+            return { runs: [], tests: [] }
+          case 'profile':
+            return null
+          case 'profiles':
+            return []
+          case 'testFiles':
+            return ['test/login_test.dart']
+          case 'declarations':
+            return [{ name: 'login opens', line: 7 }]
+          case 'test':
+            return 'test-id'
+          default:
+            throw Error(q.action)
+        }
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  await panel.select({ label: 'Run tools' }, 'tests')
+  await panel.press({ text: 'Discover test files' })
+  await panel.press({ text: 'Discover test cases' })
+  await panel.toggle({ label: 'Collect coverage' })
+  await panel.press({ text: 'Run tests' })
+  const request = calls.find((c) => c.action === 'test')
+  assert.equal(request?.file, 'test/login_test.dart')
+  assert.equal(request?.name, 'login opens')
+  assert.equal(request?.coverage, true)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('keeps nested file folders open and reuses listings until refreshed', async () => {
+  const calls: string[] = []
+  const opened: string[] = []
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'ide.request': (input: unknown) => {
+        const q = input as { action: string; directory: string; file: string }
+        if (q.action === 'reveal') {
+          opened.push(q.file)
+          return true
+        }
+        if (q.action === 'directoryTree') {
+          calls.push('tree')
+          return [
+            {directory:'', offset:0,total:1, entries:[{name:'lib',folder:true}]},
+            {directory:'lib', offset:0,total:1, entries:[{name:'src',folder:true}]},
+            {directory:'lib/src', offset:0,total:1, entries:[{name:'app.dart',folder:false}]}
+          ]
+        }
+        calls.push(q.directory)
+        const entries =
+          q.directory === 'lib/src'
+            ? [{ name: 'app.dart', folder: false }, { name: 'new.dart', folder: false }]
+            : [{ name: q.directory ? 'src' : 'lib', folder: true }]
+        if (!q.directory) entries.push({ name: '.git', folder: true }, { name: 'README.md', folder: false })
+        return { directory: q.directory, offset: 0, total: entries.length, entries }
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  await panel.press({ label: 'Files' })
+  assert.deepEqual(calls, ['tree'])
+  await panel.press({text:'lib'})
+  assert.deepEqual(calls, ['tree'])
+  await panel.press({text:'src'})
+  await panel.press({text:'lib'})
+  await panel.press({text:'lib'})
+  await panel.press({ label: 'Analyze' })
+  await panel.press({ label: 'Files' })
+  assert.ok(panel.find({type:'Image'}))
+  await panel.press({text:'app.dart'})
+  assert.deepEqual(opened, ['lib/src/app.dart'])
+  assert.deepEqual(calls, ['tree'])
+  await panel.press({ label: 'Refresh files' })
+  assert.deepEqual(calls, ['tree','tree'])
+  await panel.post('flutter.directoryChanged', { workspaceId: 'ws-1', directory: 'lib/src', child: 'lib/src/new.dart' })
+  assert.deepEqual(calls, ['tree','tree','lib/src'])
+  await panel.press({text:'new.dart'})
+  assert.deepEqual(opened, ['lib/src/app.dart', 'lib/src/new.dart'])
+  assert.deepEqual(calls, ['tree','tree','lib/src'])
+  assert.deepEqual(panel.errors, [])
+})
+
+test('matches project names and compound suffixes before general file extensions', () => {
+  assert.equal(browserIconPath('build.gradle.kts'), 'assets/material/gradle.png')
+  assert.equal(browserIconPath('api.d.ts'), 'assets/material/typescript-def.png')
+  assert.equal(browserIconPath('user.freezed.dart'), 'assets/material/dart_generated.png')
+  assert.equal(browserIconPath('pubspec.yaml'), 'assets/languages/dart.png')
+  assert.equal(browserIconPath('IMAGE.PNG'), 'assets/material/image.png')
+  assert.equal(browserIconPath('main.dart'), 'assets/languages/dart.png')
+  assert.equal(browserIconPath('test', true), 'assets/material/folder-test.png')
+  assert.equal(browserIconPath('.git', true), undefined)
+  assert.equal(browserIconPath('file.unknown'), undefined)
+})

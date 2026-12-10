@@ -1,0 +1,145 @@
+.review {
+  color: var(--orca-popover-foreground, var(--popover-foreground));
+  background: var(--orca-popover, var(--popover));
+  padding: 10px;
+  overflow: auto;
+  font: 13px var(--orca-font-sans, var(--font-sans, system-ui));
+}
+.review[hidden],
+.review-trigger[hidden] {
+  display: none;
+}
+.review input,
+.review textarea,
+.review select,
+.review pre,
+.review small,
+.review output {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 5px 0;
+}
+.review [hidden] {
+  display: none;
+}
+.review pre {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 220px;
+}
+.review button,
+.review-trigger {
+  cursor: pointer;
+  margin: 2px;
+}
+.review textarea {
+  min-height: 44px;
+}
+.review select[multiple] {
+  font-family: monospace;
+}
+.review-float {
+  position: fixed;
+  right: 8px;
+  top: 32px;
+  max-height: min(560px, 80vh);
+  width: min(440px, 90vw);
+  z-index: 20;
+
+}
+.review-trigger {
+  position: fixed;
+  right: 8px;
+  top: 4px;
+  z-index: 19;
+}
+#gutter .comment-mark {
+  pointer-events: auto;
+  color: var(--orca-primary, var(--primary));
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  padding: 0 2px;
+}
+
+#language-tools,
+.review-float {
+  border: 1px solid var(--orca-border, var(--border));
+  border-radius: var(--orca-radius, var(--radius));
+  background: var(--orca-popover, var(--popover));
+  color: var(--orca-popover-foreground, var(--popover-foreground));
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--orca-foreground, var(--foreground)) 15%, transparent);
+}
+#language-tools {
+  position: fixed;
+  z-index: 18;
+  bottom: 4px;
+  right: 8px;
+  max-width: 90%;
+  max-height: 55%;
+  overflow: auto;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+summary { cursor: pointer; }
+#language-tools output { display: block; }
+#language-tools button { margin: 2px; }
+
+button,
+input,
+select,
+textarea:not(#code) {
+  font: inherit;
+  color: var(--orca-foreground, var(--foreground));
+  background-color: var(--orca-background, var(--background));
+  border: 1px solid var(--orca-input, var(--input));
+  border-radius: var(--orca-radius, var(--radius));
+  padding: 4px 7px;
+  accent-color: var(--orca-primary, var(--primary));
+}
+button {
+  cursor: pointer;
+  background-color: var(--orca-secondary, var(--secondary));
+  color: var(--orca-secondary-foreground, var(--secondary-foreground));
+  border-color: var(--orca-border, var(--border));
+}
+button:enabled:hover,
+button:enabled:active,
+summary:hover {
+  color: var(--orca-accent-foreground, var(--accent-foreground));
+  background-color: var(--orca-accent, var(--accent));
+}
+:is(button, input, select, summary, textarea:not(#code)):focus-visible {
+  outline: 2px solid var(--orca-ring, var(--ring));
+  outline-offset: 1px;
+}
+:disabled { cursor: default; opacity: .55; }
+::placeholder { color: var(--orca-muted-foreground, var(--muted-foreground)); opacity: 1; }
+option { background: var(--orca-popover, var(--popover)); color: var(--orca-popover-foreground, var(--popover-foreground)); }
+option:checked { background: var(--orca-accent, var(--accent)); color: var(--orca-accent-foreground, var(--accent-foreground)); }
+.review input[type=checkbox] { display: inline; width: auto; }
+.review summary { font-weight: 600; padding: 5px 0; }
+.review pre:empty, .review output:empty { display: none; }
+.review small { overflow-wrap: anywhere; color: var(--orca-muted-foreground, var(--muted-foreground)); }
+.review pre, .review select[multiple] { font-family: var(--code-font); }
+#gutter .bp-on { box-shadow: inset 4px 0 var(--orca-destructive, var(--destructive)); }
+#gutter .bp-pending { box-shadow: inset 4px 0 var(--orca-muted-foreground, var(--muted-foreground)); }
+::highlight(dart-issues) { text-decoration: underline wavy var(--orca-destructive, var(--destructive)); }
+
+.review header, .review-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.review header { justify-content: space-between; margin-bottom: 8px; }
+.review[data-view="history"] .review-composer,
+.review[data-view="question"] .review-records { display: none; }
+.review-composer > pre { max-height: 8em; }
+.review-actions > button:first-child {
+  color: var(--orca-primary-foreground, var(--primary-foreground));
+  background: var(--orca-primary, var(--primary));
+}
+.review-actions { margin-bottom: 8px; }
+.review details { margin-block: 4px; }

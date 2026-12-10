@@ -1,0 +1,1 @@
+Icons are 64 px PNG renderings of the corresponding SVGs from [Material Icon Theme v5.41.0](https://github.com/material-extensions/vscode-material-icon-theme/tree/v5.41.0/icons). The upstream license is included in LICENSE. Filename associations are adapted for the Orca Flutter workspace.

@@ -1,0 +1,451 @@
+{
+  "manifestVersion": 2,
+  "id": "flutter",
+  "name": "Flutter DevKit",
+  "version": "0.1.0",
+  "description": "Flutter project syntax highlighting, Dart Navigator editor, format-on-save, Flutter run/hot-reload/analyze sidebar, commands, and status bar.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "syntaxes": [
+      {
+        "id": "dart",
+        "title": "Dart",
+        "scopeName": "source.dart",
+        "path": "syntaxes/dart.json",
+        "configuration": "syntaxes/dart-language-configuration.json",
+        "extensions": [
+          ".dart"
+        ]
+      },
+      {
+        "id": "yaml",
+        "title": "YAML",
+        "scopeName": "source.yaml",
+        "path": "syntaxes/yaml.json",
+        "extensions": [
+          ".yaml",
+          ".yml"
+        ],
+        "filenames": [
+          ".metadata",
+          "pubspec.lock",
+          "Podfile.lock"
+        ]
+      },
+      {
+        "id": "json",
+        "title": "JSON / ARB",
+        "scopeName": "source.json",
+        "path": "syntaxes/json.json",
+        "extensions": [
+          ".json",
+          ".arb",
+          ".webmanifest",
+          ".xcassets.json",
+          ".xcstrings"
+        ]
+      },
+      {
+        "id": "jsonc",
+        "title": "JSON with Comments",
+        "scopeName": "source.json.comments",
+        "path": "syntaxes/jsonc.json",
+        "extensions": [
+          ".jsonc",
+          ".code-workspace"
+        ]
+      },
+      {
+        "id": "kotlin",
+        "title": "Kotlin",
+        "scopeName": "source.kotlin",
+        "path": "syntaxes/kotlin.json",
+        "extensions": [
+          ".kt",
+          ".kts"
+        ]
+      },
+      {
+        "id": "java",
+        "title": "Java",
+        "scopeName": "source.java",
+        "path": "syntaxes/java.json",
+        "extensions": [
+          ".java"
+        ]
+      },
+      {
+        "id": "groovy",
+        "title": "Groovy / Gradle",
+        "scopeName": "source.groovy",
+        "path": "syntaxes/groovy.json",
+        "extensions": [
+          ".groovy",
+          ".gradle"
+        ]
+      },
+      {
+        "id": "swift",
+        "title": "Swift",
+        "scopeName": "source.swift",
+        "path": "syntaxes/swift.json",
+        "extensions": [
+          ".swift"
+        ]
+      },
+      {
+        "id": "objective-c",
+        "title": "Objective-C",
+        "scopeName": "source.objc",
+        "path": "syntaxes/objective-c.json",
+        "extensions": [
+          ".m",
+          ".mm"
+        ]
+      },
+      {
+        "id": "c",
+        "title": "C",
+        "scopeName": "source.c",
+        "path": "syntaxes/c.json",
+        "extensions": [
+          ".c",
+          ".rc"
+        ]
+      },
+      {
+        "id": "cpp",
+        "title": "C++",
+        "scopeName": "source.cpp",
+        "path": "syntaxes/cpp.json",
+        "extensions": [
+          ".cc",
+          ".cpp",
+          ".cxx",
+          ".h",
+          ".hh",
+          ".hpp",
+          ".hxx"
+        ]
+      },
+      {
+        "id": "xml",
+        "title": "XML / Apple Property Lists",
+        "scopeName": "text.xml",
+        "path": "syntaxes/xml.json",
+        "extensions": [
+          ".xml",
+          ".plist",
+          ".entitlements",
+          ".storyboard",
+          ".xib",
+          ".xcprivacy",
+          ".xcworkspacedata",
+          ".xcscheme",
+          ".xcsettings",
+          ".svg",
+          ".manifest",
+          ".stringsdict"
+        ]
+      },
+      {
+        "id": "ini",
+        "title": "Properties / Build Configuration",
+        "scopeName": "source.ini",
+        "path": "syntaxes/ini.json",
+        "extensions": [
+          ".properties",
+          ".xcconfig",
+          ".cfg",
+          ".ini",
+          ".conf",
+          ".strings"
+        ]
+      },
+      {
+        "id": "shellscript",
+        "title": "Shell",
+        "scopeName": "source.shell",
+        "path": "syntaxes/shellscript.json",
+        "extensions": [
+          ".sh",
+          ".bash",
+          ".zsh"
+        ],
+        "filenames": [
+          "gradlew"
+        ]
+      },
+      {
+        "id": "ruby",
+        "title": "Ruby / CocoaPods",
+        "scopeName": "source.ruby",
+        "path": "syntaxes/ruby.json",
+        "extensions": [
+          ".rb",
+          ".podspec",
+          ".gemspec"
+        ],
+        "filenames": [
+          "Podfile",
+          "Gemfile",
+          "Fastfile",
+          "Appfile",
+          "Brewfile"
+        ]
+      },
+      {
+        "id": "cmake",
+        "title": "CMake",
+        "scopeName": "source.cmake",
+        "path": "syntaxes/cmake.json",
+        "extensions": [
+          ".cmake"
+        ],
+        "filenames": [
+          "CMakeLists.txt"
+        ]
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "dart-navigator",
+        "title": "Dart Navigator",
+        "extensions": [
+          ".dart"
+        ],
+        "entry": "editor/index.html",
+        "priority": "option",
+        "contentKind": "text"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "stateless-widget",
+        "title": "Flutter StatelessWidget",
+        "extension": ".dart",
+        "template": "templates/stateless_widget.dart"
+      },
+      {
+        "id": "stateful-widget",
+        "title": "Flutter StatefulWidget",
+        "extension": ".dart",
+        "template": "templates/stateful_widget.dart"
+      }
+    ],
+    "panels": [
+      {
+        "id": "flutter",
+        "title": "Flutter",
+        "icon": {
+          "path": "M14.314 2L3.5 12.814l3.33 3.33L20.974 2h-6.66zM14.314 11.448L8.552 17.21l3.33 3.33 2.432 2.432h6.66l-5.762-5.762 5.762-5.762h-6.66z",
+          "viewBox": "0 0 24 24",
+          "mode": "fill"
+        },
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "flutter.run",
+        "title": "Flutter: Run App",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.hotReload",
+        "title": "Flutter: Hot Reload",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.hotRestart",
+        "title": "Flutter: Hot Restart",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.stop",
+        "title": "Flutter: Stop App",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.pubGet",
+        "title": "Flutter: Pub Get",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.pubUpgrade",
+        "title": "Flutter: Pub Upgrade",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.analyze",
+        "title": "Flutter: Analyze Project",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.dartFix",
+        "title": "Dart: Fix All",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.buildRunner",
+        "title": "Flutter: Run build_runner",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.clean",
+        "title": "Flutter: Clean",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.doctor",
+        "title": "Flutter: Doctor",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.test",
+        "title": "Flutter: Run Tests",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.refreshDevices",
+        "title": "Flutter: Refresh Devices",
+        "when": "global"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "flutter.hotReload",
+        "key": "Mod+Alt+R",
+        "when": "workspace"
+      },
+      {
+        "command": "flutter.hotRestart",
+        "key": "Mod+Shift+Alt+R",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "flutter-status",
+        "text": "Flutter",
+        "icon": "play",
+        "tone": "neutral",
+        "tooltip": "Flutter: Run App",
+        "command": "flutter.run"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "editor.save.before",
+        "onError": "pass"
+      }
+    ],
+    "settings": [
+      {
+        "key": "formatOnSave",
+        "title": "Format Dart files on save",
+        "description": "Run `dart format` automatically when saving .dart files in Orca.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "formatLineLength",
+        "title": "Dart format line length",
+        "description": "Line length passed to `dart format --line-length`.",
+        "type": "integer",
+        "default": 80,
+        "minimum": 40,
+        "maximum": 200
+      },
+      {
+        "key": "flutterPath",
+        "title": "Flutter executable",
+        "description": "Command or absolute path to the `flutter` executable.",
+        "type": "string",
+        "default": "flutter",
+        "placeholder": "flutter"
+      },
+      {
+        "key": "dartPath",
+        "title": "Dart executable",
+        "description": "Command or absolute path to the `dart` executable.",
+        "type": "string",
+        "default": "dart",
+        "placeholder": "dart"
+      },
+      {
+        "key": "extraRunArgs",
+        "title": "Extra `flutter run` arguments",
+        "description": "Optional flags appended to `flutter run` (for example `--flavor dev`).",
+        "type": "string",
+        "default": "",
+        "placeholder": "--flavor dev"
+      },
+      {
+        "key": "navDisplayMode",
+        "title": "Sidebar navigation display",
+        "description": "Show icons only or icons with labels in the left vertical navigation bar.",
+        "type": "string",
+        "default": "icon-only",
+        "enum": [
+          "icon-only",
+          "icon-label"
+        ],
+        "enumLabels": [
+          "Icons only",
+          "Icons and labels"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "publisher": "jkaae93",
+  "cover": {
+    "path": "docs/media/cover.jpg",
+    "alt": "Flutter DevKit for Orca"
+  },
+  "screenshots": [
+    {
+      "path": "docs/media/run-en.png",
+      "alt": "Flutter run controls in English"
+    },
+    {
+      "path": "docs/media/run-ko.png",
+      "alt": "한국어 Flutter 실행 및 디바이스 패널"
+    }
+  ]
+}

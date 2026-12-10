@@ -1,0 +1,223 @@
+import { realpathSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+import { previewRename, applyRename } from './ide-workspace-edit'
+import { testDeclarations, coverageReport } from './ide-discovery'
+import { initialProfile } from './ide-profile'
+import { test, assert, mockHost, mountWorker } from 'orca/testing'
+import {
+  mkdtempSync,
+  writeFileSync,
+  mkdirSync,
+  chmodSync,
+  readFileSync,
+  rmSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { registerIde } from './ide-worker'
+import { SdkPeer } from './sdk-peer'
+
+async function until(check: () => boolean | Promise<boolean>) {
+  for (let i = 0; i < 150; i++) {
+    if (await check()) return
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  throw Error('Expected event did not arrive')
+}
+test('SDK framing preserves UTF-8 across chunks and rejects outstanding requests on exit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-peer-')),
+    file = join(dir, 'sdk.cjs')
+  writeFileSync(
+    file,
+    `process.stdin.once('data',()=>{
+    const body=Buffer.from(JSON.stringify({jsonrpc:'2.0',id:1,result:'한글😀'}))
+    process.stdout.write('Content-Length: '+body.length+'\\r\\n\\r\\n')
+    process.stdout.write(body.subarray(0,body.length-4))
+    setTimeout(()=>process.stdout.write(body.subarray(body.length-4)),15)
+    process.stdin.once('data',()=>process.exit(1))
+  })`
+  )
+  const peer = new SdkPeer(
+    process.execPath,
+    [file],
+    dir,
+    false,
+    () => {},
+    () => {}
+  )
+  try {
+    assert.equal(await peer.request('first', {}), '한글😀')
+    await assert.rejects(() => peer.request('second', {}))
+  } finally {
+    peer.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+test('saved contents reload only the selected worktree app and duplicate starts share a run', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'orca-runs-')),
+    bin = join(root, 'fake-flutter')
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const fs=require('node:fs'),log=s=>console.log(JSON.stringify([s]))
+log({event:'app.start',params:{appId:'fixture',deviceId:'emulator'}})
+log({event:'app.started',params:{appId:'fixture'}})
+require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
+  const q=JSON.parse(s)[0];fs.appendFileSync('requests',q.method+'\\n')
+  log({id:q.id,result:{code:0}})
+  if(q.method==='app.stop')process.exit(0)
+})
+`
+  )
+  chmodSync(bin, 0o755)
+  const workspaces = ['a', 'b'].map((id) => {
+    const path = join(root, id)
+    mkdirSync(path)
+    writeFileSync(join(path, 'pubspec.yaml'), 'name: app')
+    writeFileSync(join(path, 'main.dart'), 'old')
+    writeFileSync(join(path, 'requests'), '')
+    return {
+      id,
+      path,
+      name: id,
+      kind: 'worktree' as const,
+      hostId: 'local',
+      branch: id
+    }
+  })
+  const host = mockHost({
+    settings: { flutterPath: bin },
+    results: { 'workspace.list': { workspaces, truncated: false } }
+  })
+  let service!: ReturnType<typeof registerIde>
+  const worker = await mountWorker(
+    {
+      default: (orca) => {
+        service = registerIde(orca, () => {})
+      },
+      deactivate: () => service.dispose()
+    },
+    { host }
+  )
+  const profile = {
+    folder: '.',
+    device: 'emulator',
+    entry: 'main.dart',
+    mode: 'debug',
+    args: [],
+    autoReload: true,
+    flavor: ''
+  }
+  const ask = (idx: number, action: string, extra: object = {}) =>
+    worker.request('ide.request', {
+      workspaceId: workspaces[idx].id,
+      root: workspaces[idx].path,
+      action,
+      ...extra
+    })
+  try {
+    const [a, a2] = await Promise.all([
+      ask(0, 'start', { profile }),
+      ask(0, 'start', { profile })
+    ])
+    assert.equal(a, a2)
+    const b = await ask(1, 'start', { profile })
+    assert.notEqual(a, b)
+    await until(
+      () =>
+        service.selected('a')?.state === 'running' &&
+        service.selected('b')?.state === 'running'
+    )
+    service.afterSave('a', 'main.dart', 'new')
+    await new Promise((r) => setTimeout(r, 200))
+    assert.equal(readFileSync(join(workspaces[0].path, 'requests'), 'utf8'), '')
+    writeFileSync(join(workspaces[0].path, 'main.dart'), 'new')
+    await until(() =>
+      readFileSync(join(workspaces[0].path, 'requests'), 'utf8').includes(
+        'app.restart'
+      )
+    )
+    assert.equal(readFileSync(join(workspaces[1].path, 'requests'), 'utf8'), '')
+    await assert.rejects(() => ask(1, 'stop', { id: a }))
+    await ask(0, 'stop', { id: a })
+    assert.equal(service.selected('b')?.state, 'running')
+  } finally {
+    await worker.deactivate()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('migrates quoted run arguments and entry point without shell expansion', () => {
+  const p = initialProfile(
+    '--flavor dev -t lib/dev.dart --dart-define="TITLE=Driver App" --profile',
+    'emulator'
+  )
+  assert.equal(p.flavor, 'dev')
+  assert.equal(p.entry, 'lib/dev.dart')
+  assert.equal(p.mode, 'profile')
+  assert.deepEqual(p.args, ['--dart-define=TITLE=Driver App'])
+})
+
+test('renames saved files as one patch and rejects a stale preview or unsaved buffer', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-rename-')))
+  try {
+    const files = ['a.dart', 'b with space.dart'].map((name) =>
+      join(root, name)
+    )
+    for (const file of files) writeFileSync(file, 'var old = 1;')
+    const edit = {
+      changes: Object.fromEntries(
+        files.map((file) => [
+          pathToFileURL(file).href,
+          [
+            {
+              range: {
+                start: { line: 0, character: 4 },
+                end: { line: 0, character: 7 }
+              },
+              newText: 'updated'
+            }
+          ]
+        ])
+      )
+    }
+    const preview = previewRename(root, edit, () => undefined)
+    assert.throws(
+      () => applyRename(root, preview, () => ({ text: 'dirty' })),
+      /changed/
+    )
+    writeFileSync(files[1], 'another edit')
+    assert.throws(() => applyRename(root, preview, () => undefined), /changed/)
+    assert.equal(readFileSync(files[0], 'utf8'), 'var old = 1;')
+    writeFileSync(files[1], 'var old = 1;')
+    applyRename(root, preview, () => undefined)
+    for (const file of files)
+      assert.equal(readFileSync(file, 'utf8'), 'var updated = 1;')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('discovers nested Dart test groups and combines LCOV records for repeated source files', () => {
+  const range = { start: { line: 4 }, end: { line: 8 } }
+  const node = {
+    name: 'group("outer")',
+    range,
+    children: [
+      {
+        name: 'group("inner")',
+        range,
+        children: [{ name: 'testWidgets("renders")', range }]
+      }
+    ]
+  }
+  assert.deepEqual(testDeclarations([node]), [
+    { name: 'outer inner renders', line: 5, end: 9 }
+  ])
+  assert.deepEqual(
+    coverageReport(
+      'SF:lib/a.dart\r\nDA:2,0\r\nDA:3,0\r\nend_of_record\nSF:lib/a.dart\nDA:2,1'
+    ),
+    [{ file: 'lib/a.dart', total: 2, missed: [3] }]
+  )
+})
