@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "flutter",
   "name": "Flutter DevKit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Flutter project syntax highlighting, Dart Navigator editor, format-on-save, Flutter run/hot-reload/analyze sidebar, commands, and status bar.",
   "license": "MIT",
   "engines": {
@@ -395,6 +395,13 @@
         "type": "string",
         "default": "",
         "placeholder": "--flavor dev"
+      },
+      {
+        "key": "showDotFolders",
+        "title": "Show folders starting with a dot",
+        "description": "Display dot-prefixed folders in the Flutter file browser.",
+        "type": "boolean",
+        "default": true
       },
       {
         "key": "navDisplayMode",

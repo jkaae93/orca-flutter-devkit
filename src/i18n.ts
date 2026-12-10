@@ -131,6 +131,7 @@ export interface Messages {
   langAuto: string
   langKo: string
   langEn: string
+  settingShowDotFolders: string
   settingNavDisplay: string
   navIconsOnly: string
   navIconsAndLabels: string
@@ -256,6 +257,7 @@ const EN: Messages = {
   langAuto: 'Auto (follow Orca)',
   langKo: '한국어 (Korean)',
   langEn: 'English',
+  settingShowDotFolders: 'Show folders starting with a dot',
   settingNavDisplay: 'Sidebar navigation display',
   navIconsOnly: 'Icons only',
   navIconsAndLabels: 'Icons and labels',
@@ -381,6 +383,7 @@ const KO: Messages = {
   langAuto: '자동 (Orca 언어 따름)',
   langKo: '한국어',
   langEn: 'English',
+  settingShowDotFolders: '점(.)으로 시작하는 폴더 표시',
   settingNavDisplay: '사이드바 메뉴 표시',
   navIconsOnly: '아이콘만 보기',
   navIconsAndLabels: '아이콘 + 이름 보기',

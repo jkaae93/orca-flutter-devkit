@@ -275,7 +275,7 @@ test('keeps nested file folders open and reuses listings until refreshed', async
           calls.push('tree')
           return [
             {directory:'', offset:0,total:1, entries:[{name:'lib',folder:true}]},
-            {directory:'lib', offset:0,total:1, entries:[{name:'src',folder:true}]},
+            {directory:'lib', offset:0,total:3, entries:[{name:'.cache',folder:true},{name:'src',folder:true},{name:'.env',folder:false}]},
             {directory:'lib/src', offset:0,total:1, entries:[{name:'app.dart',folder:false}]}
           ]
         }
@@ -294,6 +294,16 @@ test('keeps nested file folders open and reuses listings until refreshed', async
   assert.deepEqual(calls, ['tree'])
   await panel.press({text:'lib'})
   assert.deepEqual(calls, ['tree'])
+  assert.ok(panel.find({text:'.cache'}))
+  await panel.press({label:'Settings'})
+  await panel.toggle({label:'Show folders starting with a dot'})
+  await panel.press({label:'Files'})
+  assert.ok(!panel.find({text:'.cache'}))
+  assert.ok(panel.find({text:'.env'}))
+  await panel.press({label:'Settings'})
+  await panel.toggle({label:'Show folders starting with a dot'})
+  await panel.press({label:'Files'})
+  assert.ok(panel.find({text:'.cache'}))
   await panel.press({text:'src'})
   await panel.press({text:'lib'})
   await panel.press({text:'lib'})

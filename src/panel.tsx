@@ -198,6 +198,7 @@ const cgResultAtom = atom<CodeGraphQueryResult | null>('flutter.cgResult', null)
 const uiLanguageAtom = atom<UiLanguagePref>('flutter.uiLanguage', 'auto', { persist: 'storage' })
 const pluginSettingsAtom = atom<Record<string, unknown>>('flutter.pluginSettings', {
   navDisplayMode: 'icon-only',
+  showDotFolders: true,
   formatOnSave: true,
   formatLineLength: 80,
   flutterPath: 'flutter',
@@ -209,6 +210,7 @@ async function loadPluginSettings(): Promise<void> {
   try {
     const all = await settings.get()
     set(pluginSettingsAtom, {
+      showDotFolders: all.showDotFolders !== false,
       navDisplayMode: all.navDisplayMode === 'icon-label' ? 'icon-label' : 'icon-only',
       formatOnSave: typeof all.formatOnSave === 'boolean' ? all.formatOnSave : true,
       formatLineLength: typeof all.formatLineLength === 'number' ? all.formatLineLength : 80,
@@ -556,11 +558,12 @@ export default function FlutterPanel() {
     if (!dir) return []
     const rows: OrcaNode[] = []
     for (const entry of dir.entries) {
+      const dotFolder = entry.folder && entry.name.startsWith('.')
+      if (dotFolder && pluginSettings.showDotFolders === false) continue
       const child = path ? path + '/' + entry.name : entry.name
       const key = (entry.folder ? 'dir:' : 'file:') + child
       const open = entry.folder && expanded.includes(key)
       const logo = browserIconPath(entry.name, entry.folder)
-      const dotFolder = entry.folder && entry.name.startsWith('.')
       const icon = entry.folder
         ? (dotFolder ? 'more' : open ? 'collapse' : 'folder')
         : fileIcon(entry.name)
@@ -603,8 +606,8 @@ export default function FlutterPanel() {
       rows.push(<Button key={'more:'+path} size="sm" onPress={()=>void browse(path,true)}>
         {dir.error ? (locale==='ko'?'다시 시도':'Retry')+' · '+dir.error : locale==='ko'?'더 보기':'Load more'}
       </Button>)
-    if(!dir.entries.length && (dir.loading || !dir.error))
-      rows.push(<Text key={'status:'+path} muted>{dir.loading ? (locale==='ko'?'불러오는 중…':'Loading…') : (locale==='ko'?'빈 폴더':'Empty folder')}</Text>)
+    if(!rows.length && (dir.loading || !dir.error))
+      rows.push(<Text key={'status:'+path} muted>{dir.loading ? (locale==='ko'?'불러오는 중…':'Loading…') : dir.entries.length ? (locale==='ko'?'표시할 항목 없음':'No visible items') : (locale==='ko'?'빈 폴더':'Empty folder')}</Text>)
     return rows
   }
   function navigate(id: string) {
@@ -1743,6 +1746,15 @@ export default function FlutterPanel() {
                         navDisplayMode: mode
                       })
                       void settings.set('navDisplayMode', mode)
+                    }}
+                  />
+
+                  <Switch
+                    label={t.settingShowDotFolders}
+                    checked={pluginSettings.showDotFolders !== false}
+                    onChange={(checked) => {
+                      set(pluginSettingsAtom, { ...read(pluginSettingsAtom), showDotFolders: checked })
+                      void settings.set('showDotFolders', checked)
                     }}
                   />
 
