@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { EditorState } from './vendor/codemirror.js'
-import { changedSpan, newline, tab } from './surface-commands'
+import { changedSpan, foldSpan, newline, tab } from './surface-commands'
 
 function press(command: typeof newline, text: string) {
   const at = text.indexOf('|')
@@ -35,4 +35,23 @@ test('an outside replacement touches only the part that differs', () => {
     assert.equal(before.slice(0, from) + insert + before.slice(to), after)
   }
   assert.deepEqual(changedSpan('class A {}\n', 'class B {}\n'), { from: 6, to: 7, insert: 'B' })
+})
+
+test('folding hides a block up to its own closing bracket', () => {
+  // Ranges as the Dart 3.11 analysis server reports them.
+  const fold = (doc: string, startLine: number, endLine: number, endCharacter: number) => {
+    const state = EditorState.create({ doc })
+    const span = foldSpan(state.doc, { startLine, endLine, endCharacter })
+    return span && state.sliceDoc(0, span.from) + '…' + state.sliceDoc(span.to)
+  }
+  assert.equal(fold('class A {\n  int a;\n}', 0, 2, 1), 'class A {…}')
+  assert.equal(fold('  return Column(\n    a: 1,\n  );', 0, 2, 2), '  return Column(…);')
+  assert.equal(fold('  f(<W>[\n    Text(\n      a,\n    )]);', 0, 3, 5), '  f(<W>[…]);')
+  assert.equal(fold('/// a\n/// b\nint c;', 0, 1, 5), '/// a…\nint c;')
+  assert.equal(
+    fold('if (a) {\n  if (b) {\n    c();\n  }\n}', 0, 3, 3),
+    'if (a) {…\n}'
+  )
+  assert.equal(fold('f() { g(); }', 0, 0, 12), null)
+  assert.equal(fold('f() {\n}', 0, 5, 1), null)
 })

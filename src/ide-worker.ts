@@ -90,7 +90,8 @@ const methods = new Set([
   'hover',
   'signatureHelp',
   'rename',
-  'codeAction'
+  'codeAction',
+  'foldingRange'
 ])
 type Space = {
   browserWatches: Map<string, FSWatcher>

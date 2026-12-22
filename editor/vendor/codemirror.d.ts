@@ -43,6 +43,7 @@ export const EditorState: {
   readOnly: { of(value: boolean): Extension }
   tabSize: { of(value: number): Extension }
   allowMultipleSelections: { of(value: boolean): Extension }
+  phrases: { of(value: Record<string, string>): Extension }
 }
 export interface Transaction {
   state: EditorState
@@ -105,6 +106,7 @@ export type Command = (target: {
 }) => boolean
 export interface KeyBinding {
   key?: string
+  mac?: string
   run?: Command
   shift?: Command
   preventDefault?: boolean
@@ -183,6 +185,19 @@ export function rectangularSelection(options?: {
   eventFilter?(event: MouseEvent): boolean
 }): Extension
 export function bracketMatching(): Extension
+export function codeFolding(): Extension
+export const foldEffect: StateEffectType<{ from: number; to: number }>
+export function foldGutter(config?: {
+  markerDOM?(open: boolean): HTMLElement
+  domEventHandlers?: Record<string, (view: EditorView, line: { from: number }, event: Event) => boolean>
+  foldingChanged?(update: ViewUpdate): boolean
+}): Extension
+export const foldKeymap: readonly KeyBinding[]
+export const foldService: {
+  of(
+    find: (state: EditorState, lineStart: number, lineEnd: number) => { from: number; to: number } | null
+  ): Extension
+}
 export function closeBrackets(): Extension
 export function drawSelection(): Extension
 export function dropCursor(): Extension

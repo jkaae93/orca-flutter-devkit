@@ -6,6 +6,11 @@ export {
   HighlightStyle,
   StreamLanguage,
   bracketMatching,
+  codeFolding,
+  foldEffect,
+  foldGutter,
+  foldKeymap,
+  foldService,
   indentUnit,
   syntaxHighlighting,
   syntaxTree

@@ -474,6 +474,20 @@ export function languageEditor(editor: CodeSurface) {
     if (uri) void request('breakpoint', { file: boundPath, line }).catch(error)
   }
 
+  let foldsFor = 0
+  async function folds() {
+    const v = version
+    if (foldsFor === v) return
+    try {
+      const ranges = await request('query', { method: 'foldingRange', params: {}, version: v })
+      // Empty also means the analyzer is still starting, so keep asking.
+      if (v !== version || editor.value !== last || !ranges?.length) return
+      editor.setFolds(ranges)
+      foldsFor = v
+    } catch {
+      /* The text changed meanwhile; the next poll asks again. */
+    }
+  }
   let stamp = ''
   async function poll() {
     try {
@@ -502,6 +516,7 @@ export function languageEditor(editor: CodeSurface) {
             )
           decorate()
         }
+        await folds()
       }
     } catch (e) {
       error(e)

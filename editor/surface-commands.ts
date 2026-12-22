@@ -1,4 +1,4 @@
-import { EditorSelection, indentMore, type Command } from './vendor/codemirror.js'
+import { EditorSelection, indentMore, type Command, type Text } from './vendor/codemirror.js'
 
 /** Enter: keep the line's indentation, one level deeper after an opening bracket. */
 export const newline: Command = ({ state, dispatch }) => {
@@ -48,4 +48,18 @@ export function changedSpan(before: string, after: string) {
     to: before.length - end,
     insert: after.slice(start, after.length - end)
   }
+}
+
+export type FoldRange = { startLine: number; endLine: number; endCharacter: number }
+/** What folding hides: from the end of the first line up to the bracket that closes the range. */
+export function foldSpan(doc: Text, range: FoldRange) {
+  if (range.startLine >= range.endLine || range.endLine >= doc.lines) return null
+  const first = doc.line(range.startLine + 1)
+  const last = doc.line(range.endLine + 1)
+  const indent = (text: string) => /^\s*/.exec(text)![0].length
+  let end = Math.min(range.endCharacter, last.text.length)
+  // The analyzer ends a list or call before its bracket but a body after it. A deeper brace is not
+  // the range's own: it closes the last statement of an if block, which ends before its brace.
+  if (last.text[end - 1] === '}' && indent(last.text) === end - 1 && end - 1 <= indent(first.text)) end--
+  return { from: first.to, to: last.from + end }
 }

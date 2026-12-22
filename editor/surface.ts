@@ -1,3 +1,4 @@
+import type {} from 'orca/frame'
 import {
   Annotation,
   Compartment,
@@ -13,9 +14,14 @@ import {
   bracketMatching,
   closeBrackets,
   closeBracketsKeymap,
+  codeFolding,
   defaultKeymap,
   drawSelection,
   dropCursor,
+  foldEffect,
+  foldGutter,
+  foldKeymap,
+  foldService,
   gutter,
   gutterLineClass,
   highlightActiveLine,
@@ -33,11 +39,12 @@ import {
   selectNextOccurrence,
   selectSelectionMatches,
   setDiagnostics,
+  type Command,
   type Text,
   type ViewUpdate
 } from './vendor/codemirror.js'
 import { dartHighlighting } from './dart-highlight'
-import { changedSpan, newline, tab } from './surface-commands'
+import { changedSpan, foldSpan, newline, tab, type FoldRange } from './surface-commands'
 
 export type SurfaceDiagnostic = {
   from: number
@@ -132,6 +139,67 @@ const closingLabels = StateField.define<ReturnType<typeof drawClosing>>({
   provide: (field) => EditorView.decorations.from(field, (value) => value.marks)
 })
 
+type Folds = Map<number, { from: number; to: number }>
+const setFolds = StateEffect.define<Folds>()
+/** What can be folded, by the end of its first line. The widest range wins a line, as in VS Code. */
+function foldMap(spans: Iterable<{ from: number; to: number }>) {
+  const folds: Folds = new Map()
+  for (const span of spans)
+    if (span.from < span.to && span.to > (folds.get(span.from)?.to ?? 0)) folds.set(span.from, span)
+  return folds
+}
+const foldable = StateField.define<Folds>({
+  create: () => new Map(),
+  update(value, tr) {
+    let next = value
+    if (tr.docChanged)
+      next = foldMap(
+        [...value.values()].map(({ from, to }) => ({
+          from: tr.state.doc.lineAt(tr.changes.mapPos(from, -1)).to,
+          to: tr.changes.mapPos(to, 1)
+        }))
+      )
+    for (const effect of tr.effects) if (effect.is(setFolds)) next = effect.value
+    return next
+  }
+})
+/** Folds the innermost block around the cursor when its own line starts none. */
+const foldAround: Command = (view) => {
+  const { head } = view.state.selection.main
+  let inner: { from: number; to: number } | undefined
+  for (const span of view.state.field(foldable).values())
+    if (span.from < head && head <= view.state.doc.lineAt(span.to).to && span.from > (inner?.from ?? -1))
+      inner = span
+  if (!inner) return false
+  view.dispatch(view.state.update({ effects: foldEffect.of(inner) }))
+  return true
+}
+const korean = orca.locale?.startsWith('ko')
+const folding = [
+  foldable,
+  foldService.of((state, _start, end) => state.field(foldable).get(end) ?? null),
+  codeFolding(),
+  foldGutter({
+    markerDOM: (open) => {
+      const mark = document.createElement('span')
+      mark.className = open ? 'fold-open' : 'fold-closed'
+      mark.textContent = open ? '⌄' : '›'
+      mark.title = open ? (korean ? '접기' : 'Fold') : korean ? '펼치기' : 'Unfold'
+      return mark
+    },
+    // Keep the focus in the code, so typing goes on after a click on an arrow.
+    domEventHandlers: {
+      mousedown: (_view, _line, event) => {
+        event.preventDefault()
+        return true
+      }
+    },
+    foldingChanged: (update) =>
+      update.startState.field(foldable) !== update.state.field(foldable)
+  }),
+  EditorState.phrases.of(korean ? { 'folded code': '접힌 코드', unfold: '펼치기' } : {})
+]
+
 /** The code editor behind the language tools and the review UI. Offsets are UTF-16, lines end in \n. */
 export class CodeSurface {
   readonly view: EditorView
@@ -224,6 +292,7 @@ export class CodeSurface {
             domEventHandlers: lineClick
           }),
           lineNumbers({ domEventHandlers: lineClick }),
+          folding,
           links,
           closingLabels,
           highlightSpecialChars(),
@@ -260,6 +329,8 @@ export class CodeSurface {
             { key: 'Tab', run: tab, shift: indentLess },
             { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
             { key: 'Mod-Shift-l', run: selectSelectionMatches },
+            ...foldKeymap,
+            { key: 'Ctrl-Shift-[', mac: 'Cmd-Alt-[', run: foldAround },
             ...closeBracketsKeymap,
             ...defaultKeymap,
             ...historyKeymap
@@ -279,6 +350,12 @@ export class CodeSurface {
         typed: edits.some((tr) => tr.isUserEvent('input') || tr.isUserEvent('delete'))
       })
     if (update.selectionSet || update.docChanged) this.emit('selectionchange', undefined)
+    // Typing must never change hidden text, so a cursor inside a new fold moves out to its first line.
+    const { head } = update.state.selection.main
+    for (const tr of update.transactions)
+      for (const effect of tr.effects)
+        if (effect.is(foldEffect) && effect.value.from < head && head < effect.value.to)
+          return this.view.dispatch({ selection: { anchor: effect.value.from } })
   }
   private emit<K extends keyof Events>(type: K, event: Events[K]) {
     for (const listener of this.listeners.get(type) ?? []) {
@@ -403,6 +480,11 @@ export class CodeSurface {
         }))
       )
     )
+  }
+  setFolds(ranges: FoldRange[]) {
+    const doc = this.view.state.doc
+    const spans = ranges.flatMap((range) => foldSpan(doc, range) ?? [])
+    this.view.dispatch({ effects: setFolds.of(foldMap(spans)) })
   }
   setClosingLabels(items: ClosingLabel[]) {
     const doc = this.view.state.doc

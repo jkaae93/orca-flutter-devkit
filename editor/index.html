@@ -107,6 +107,23 @@
         padding: 0 10px 0 4px;
       }
 
+      #code .cm-foldGutter .cm-gutterElement {
+        width: 14px;
+        text-align: center;
+        cursor: pointer;
+      }
+
+      #code .cm-gutters:not(:hover) .fold-open {
+        visibility: hidden;
+      }
+
+      #code .cm-foldPlaceholder {
+        padding: 0 4px;
+        border: 0;
+        color: var(--orca-muted-foreground, var(--muted-foreground));
+        background: color-mix(in srgb, var(--orca-foreground, var(--foreground)) 12%, transparent);
+      }
+
       #code .cm-activeLine {
         background: var(--active-line-bg);
       }
