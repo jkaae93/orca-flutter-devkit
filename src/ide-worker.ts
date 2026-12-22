@@ -714,8 +714,10 @@ export function registerIde(
         const now = Date.now()
         for (const [path, until] of w.opening)
           if (until < now) w.opening.delete(path)
+        // A bound page never asks: this one was reloaded under the same id and knows nothing yet.
+        release(owner)
         const held = [...owners.values()].some((d) => d.w === w)
-        if ((!w.opening.size && !held) || owners.has(owner)) return null
+        if (!w.opening.size && !held) return null
         const matches = await sameText(w, q.text)
         if (matches.length !== 1) return null
         const path = inside(w.root, matches[0])

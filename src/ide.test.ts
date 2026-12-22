@@ -307,8 +307,8 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
     assert.equal(bound.location.line, 3)
     assert.deepEqual(service.activeFiles('w'), ['one.dart'])
 
-    // One open binds one editor; the frame Orca recreates for that tab may bind again.
-    assert.equal(await autoBind(texts['one.dart']), null)
+    // Orca reloads a tab's page under the same id, and may replace the frame after a close.
+    assert.equal((await autoBind(texts['one.dart'])).file, 'one.dart')
     await ask('close')
     assert.equal(await autoBind(texts['one.dart'] + 'x'), null)
     assert.equal((await autoBind(texts['one.dart'])).file, 'one.dart')
