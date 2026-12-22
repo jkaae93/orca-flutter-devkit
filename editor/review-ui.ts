@@ -1,6 +1,7 @@
 import type {} from 'orca/frame'
 import { locateSelection } from '../src/review-anchor'
 import type { Review } from '../src/review-types'
+import type { CodeSurface, CommentMark } from './surface'
 
 type Scope = { workspaceId: string; root: string }
 type Batch = {
@@ -12,8 +13,7 @@ type Batch = {
 }
 export function reviewUI(
   host: HTMLElement,
-  editor?: HTMLTextAreaElement,
-  caret?: () => { top: number; left: number }
+  editor?: CodeSurface
 ) {
   const ko = orca.locale?.startsWith('ko')
   const t = (en: string, kr: string) => (ko ? kr : en)
@@ -487,41 +487,35 @@ export function reviewUI(
             '코드가 변경되었습니다. 제안을 다시 요청하세요.'
           )
         )
-      editor.focus()
-      editor.setSelectionRange(c.start, c.start + c.text.length)
-      if (!document.execCommand('insertText', false, replacement))
-        throw Error('EDIT_UNAVAILABLE')
+      editor.replace(c.start, c.start + c.text.length, replacement)
     })
+  const openPin = new WeakMap<Review, () => void>()
   function markers() {
     if (!editor) return
-    const gutter = document.getElementById('gutter')
-    if (!gutter) return
-    gutter.querySelectorAll('.comment-mark').forEach((n) => n.remove())
+    const marks: CommentMark[] = []
     for (const r of pins) {
       const c = r.anchor ?? r.code
       if (!c || c.path !== path.value || r.resolved) continue
       const pos = locateSelection(editor.value, c)
       if (pos === null) continue
-      const line = editor.value.slice(0, pos).split('\n').length
-      const row = gutter.children[line - 1]
-      if (!row) continue
-      const mark = document.createElement('button')
-      mark.textContent = '●'
-      mark.title = r.question
-      mark.className = 'comment-mark'
-      mark.onclick = () => {
-        view(false)
-        question.value = r.question
-        display(r)
-        code.textContent = r.code?.text ?? ''
-        logs.value = r.logs
-        attachmentCount()
+      let open = openPin.get(r)
+      if (!open) {
+        open = () => {
+          view(false)
+          question.value = r.question
+          display(r)
+          code.textContent = r.code?.text ?? ''
+          logs.value = r.logs
+          attachmentCount()
+        }
+        openPin.set(r, open)
       }
-      row.prepend(mark)
+      marks.push({ line: editor.value.slice(0, pos).split('\n').length, title: r.question, open })
     }
+    editor.setComments(marks)
   }
   path.oninput = markers
-  editor?.addEventListener('input', () => requestAnimationFrame(markers))
+  editor?.on('input', () => requestAnimationFrame(markers))
   function capture() {
     if (!editor || editor.selectionEnd <= editor.selectionStart) return
     if(sending)return
@@ -552,8 +546,8 @@ export function reviewUI(
       suffix: base.slice(end, end + 128)
     }
     code.textContent = snapshot.text
-    if (caret) {
-      const point = caret()
+    {
+      const point = editor.caret()
       host.style.left =
         Math.max(
           4,
@@ -584,9 +578,9 @@ export function reviewUI(
     trigger.onmousedown = (e) => e.preventDefault()
     trigger.onclick = capture
     const syncTrigger = () => {
-      trigger.hidden = document.activeElement !== editor || editor.selectionStart === editor.selectionEnd
-      if (!trigger.hidden && caret) {
-        const point = caret()
+      trigger.hidden = !editor.focused || editor.selectionStart === editor.selectionEnd
+      if (!trigger.hidden) {
+        const point = editor.caret()
         trigger.style.left =
           Math.max(4, Math.min(point.left, innerWidth - 150)) + 'px'
         trigger.style.top =
@@ -594,13 +588,10 @@ export function reviewUI(
         trigger.style.right = 'auto'
       }
     }
-    editor.addEventListener('selectionchange', syncTrigger)
-    editor.addEventListener('select', syncTrigger)
-    editor.addEventListener('pointerup', syncTrigger)
-    editor.addEventListener('keyup', syncTrigger)
-    editor.addEventListener('focus', syncTrigger)
-    editor.addEventListener('blur', () => { trigger.hidden = true })
-    editor.addEventListener('keydown', (e) => {
+    editor.on('selectionchange', syncTrigger)
+    editor.on('focus', syncTrigger)
+    editor.on('blur', () => { trigger.hidden = true })
+    editor.on('keydown', (e) => {
       if (
         !e.isComposing &&
         (e.metaKey || e.ctrlKey) &&

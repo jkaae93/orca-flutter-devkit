@@ -54,7 +54,7 @@
   top: 4px;
   z-index: 19;
 }
-#gutter .comment-mark {
+#code .comment-mark {
   pointer-events: auto;
   color: var(--orca-primary, var(--primary));
   border: 0;
@@ -90,7 +90,7 @@ summary { cursor: pointer; }
 button,
 input,
 select,
-textarea:not(#code) {
+textarea {
   font: inherit;
   color: var(--orca-foreground, var(--foreground));
   background-color: var(--orca-background, var(--background));
@@ -111,7 +111,7 @@ summary:hover {
   color: var(--orca-accent-foreground, var(--accent-foreground));
   background-color: var(--orca-accent, var(--accent));
 }
-:is(button, input, select, summary, textarea:not(#code)):focus-visible {
+:is(button, input, select, summary, textarea):focus-visible {
   outline: 2px solid var(--orca-ring, var(--ring));
   outline-offset: 1px;
 }
@@ -124,9 +124,14 @@ option:checked { background: var(--orca-accent, var(--accent)); color: var(--orc
 .review pre:empty, .review output:empty { display: none; }
 .review small { overflow-wrap: anywhere; color: var(--orca-muted-foreground, var(--muted-foreground)); }
 .review pre, .review select[multiple] { font-family: var(--code-font); }
-#gutter .bp-on { box-shadow: inset 4px 0 var(--orca-destructive, var(--destructive)); }
-#gutter .bp-pending { box-shadow: inset 4px 0 var(--orca-muted-foreground, var(--muted-foreground)); }
-::highlight(dart-issues) { text-decoration: underline wavy var(--orca-destructive, var(--destructive)); }
+#code .cm-lineNumbers .bp-on { box-shadow: inset 4px 0 var(--orca-destructive, var(--destructive)); }
+#code .cm-lineNumbers .bp-pending { box-shadow: inset 4px 0 var(--orca-muted-foreground, var(--muted-foreground)); }
+#code .cm-lintRange { background: none; text-decoration: underline wavy var(--orca-destructive, var(--destructive)); text-decoration-skip-ink: none; }
+#code .cm-lintRange-warning { text-decoration-color: var(--issue-warning); }
+#code .cm-lintRange-info { text-decoration-color: var(--issue-info); }
+#code .cm-lintRange-hint { text-decoration: underline dotted var(--orca-muted-foreground, var(--muted-foreground)); }
+#code .cm-diagnostic-warning { border-left-color: var(--issue-warning); }
+#code .cm-diagnostic-info { border-left-color: var(--issue-info); }
 
 .review header, .review-actions {
   display: flex;

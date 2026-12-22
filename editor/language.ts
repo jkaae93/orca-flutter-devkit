@@ -5,14 +5,11 @@ import {
   client,
   offset,
   position,
-  replaceText,
   type Pos
 } from './ide-client'
+import type { CodeSurface, SurfaceDiagnostic } from './surface'
 
-export function languageEditor(
-  editor: HTMLTextAreaElement,
-  highlight: HTMLElement
-) {
+export function languageEditor(editor: CodeSurface) {
   const request = client(),
     bar = document.getElementById('language-tools') as HTMLDetailsElement
   const content = el('div', bar),
@@ -50,16 +47,16 @@ export function languageEditor(
     composing = false,
     disposed = false
   let diagnostics: any[] = []
-  const goto = (p: Pos, end?: Pos) => {
+  // LSP DiagnosticSeverity, which counts from 1.
+  const severities: Record<number, SurfaceDiagnostic['severity']> = {
+    1: 'error',
+    2: 'warning',
+    3: 'info',
+    4: 'hint'
+  }
+  const goto = (p: Pos, end?: Pos, scrollTop?: number | null) => {
     const start = offset(editor.value, p)
-    editor.focus()
-    editor.setSelectionRange(start, end ? offset(editor.value, end) : start)
-    editor.scrollTop = Math.max(
-      0,
-      p.line * (parseFloat(getComputedStyle(editor).lineHeight) || 20) -
-        editor.clientHeight / 3
-    )
-    editor.dispatchEvent(new Event('scroll'))
+    editor.reveal(start, end ? offset(editor.value, end) : start, scrollTop)
   }
   async function bind() {
     const selectedPath = file.value.trim()
@@ -77,10 +74,7 @@ export function languageEditor(
     document.dispatchEvent(
       new CustomEvent('dart-bound', { detail: selectedPath })
     )
-    if (res.location) {
-      goto(res.location, res.location.end)
-      if (res.location.scroll != null) editor.scrollTop = res.location.scroll
-    }
+    if (res.location) goto(res.location, res.location.end, res.location.scroll)
     await sync()
   }
   add('Bind Dart file', bind)
@@ -173,12 +167,7 @@ export function languageEditor(
         search.value
     )
       return find()
-    replaceText(
-      editor,
-      editor.selectionStart,
-      editor.selectionEnd,
-      replacement.value
-    )
+    editor.replace(editor.selectionStart, editor.selectionEnd, replacement.value)
     find()
   })
   search.onkeydown = (e) => {
@@ -187,7 +176,7 @@ export function languageEditor(
       find()
     }
   }
-  editor.addEventListener('keydown', (e) => {
+  editor.on('keydown', (e) => {
     if (
       !e.isComposing &&
       (e.metaKey || e.ctrlKey) &&
@@ -234,14 +223,14 @@ export function languageEditor(
     clearTimeout(timer)
     timer = window.setTimeout(() => sync().catch(error), 100)
   }
-  editor.addEventListener('compositionstart', () => {
+  editor.on('compositionstart', () => {
     composing = true
   })
-  editor.addEventListener('compositionend', () => {
+  editor.on('compositionend', () => {
     composing = false
     changed()
   })
-  editor.addEventListener('input', changed)
+  editor.on('input', changed)
   async function query(method: string, params: object = {}) {
     if (!uri) throw Error('Bind Dart file first')
     const text = editor.value
@@ -315,54 +304,16 @@ export function languageEditor(
     results.textContent =
       v?.signatures?.map((s: any) => s.label).join('\n') ?? ''
   })
-  let hoverTimer = 0,
-    hoverSequence = 0
-  editor.addEventListener('mousemove', (e) => {
-    const seq = ++hoverSequence
-    clearTimeout(hoverTimer)
-    if (!uri || composing || e.buttons) return
-    hoverTimer = window.setTimeout(async () => {
-      const oldInput = editor.style.pointerEvents,
-        oldHighlight = highlight.style.pointerEvents
-      let point: Range | null = null
-      try {
-        editor.style.pointerEvents = 'none'
-        highlight.style.pointerEvents = 'auto'
-        point = document.caretRangeFromPoint(e.clientX, e.clientY)
-      } finally {
-        editor.style.pointerEvents = oldInput
-        highlight.style.pointerEvents = oldHighlight
-      }
-      if (!point || !highlight.contains(point.startContainer)) return
-      const before = document.createRange()
-      before.selectNodeContents(highlight)
-      before.setEnd(point.startContainer, point.startOffset)
-      const index = before.toString().length
-      const diag = diagnostics.find(
-        (d) =>
-          offset(editor.value, d.range.start) <= index &&
-          index < offset(editor.value, d.range.end)
-      )
-      if (diag) {
-        editor.title = diag.message
-        return
-      }
-      try {
-        const result = await query('hover', {
-          position: position(editor.value, index)
-        })
-        if (seq === hoverSequence) editor.title = result?.contents?.value ?? ''
-      } catch {
-        if (seq === hoverSequence) editor.title = ''
-      }
-    }, 450)
-  })
-  editor.addEventListener('mouseleave', () => {
-    clearTimeout(hoverTimer)
-    hoverSequence++
-    editor.title = ''
-  })
-  editor.addEventListener('keydown', (e) => {
+  editor.hover = async (at) => {
+    if (!uri || composing) return ''
+    try {
+      const result = await query('hover', { position: position(editor.value, at) })
+      return result?.contents?.value ?? ''
+    } catch {
+      return ''
+    }
+  }
+  editor.on('keydown', (e) => {
     if (e.key !== 'F8' || e.isComposing || !diagnostics.length) return
     e.preventDefault()
     const sorted = [...diagnostics].sort(
@@ -454,7 +405,7 @@ export function languageEditor(
             next = next.slice(0, e.a) + e.s + next.slice(e.b)
             limit = e.a
           }
-          replaceText(editor, 0, base.length, next)
+          editor.replaceAll(next)
           out.remove()
         },
         error
@@ -483,36 +434,14 @@ export function languageEditor(
     )
   })
   function decorate() {
-    const api = (CSS as any).highlights,
-      Highlight = (window as any).Highlight
-    if (!api || !Highlight) return
-    const nodes: Text[] = []
-    const walker = document.createTreeWalker(highlight, NodeFilter.SHOW_TEXT)
-    while (walker.nextNode()) nodes.push(walker.currentNode as Text)
-    const ranges: Range[] = []
-    const endpoints = diagnostics.slice(0, 150).map((d) => ({
-      start: offset(editor.value, d.range.start),
-      end: offset(editor.value, d.range.end)
-    }))
-    for (const d of endpoints) {
-      let n = 0,
-        start = false
-      const r = document.createRange()
-      for (const node of nodes) {
-        const end = n + node.length
-        if (!start && d.start <= end) {
-          r.setStart(node, d.start - n)
-          start = true
-        }
-        if (start && d.end <= end) {
-          r.setEnd(node, d.end - n)
-          ranges.push(r)
-          break
-        }
-        n = end
-      }
-    }
-    api.set('dart-issues', new Highlight(...ranges))
+    editor.setDiagnostics(
+      diagnostics.map((d) => ({
+        from: offset(editor.value, d.range.start),
+        to: offset(editor.value, d.range.end),
+        severity: severities[d.severity] ?? 'error',
+        message: d.message
+      }))
+    )
   }
   const testName = el('input', actions)
   testName.placeholder = 'Exact test name (optional)'
@@ -524,15 +453,9 @@ export function languageEditor(
     await request('test', { ...src, name })
     status.textContent = (name || src.file) + ' · Flutter → Run → Test results'
   })
-  const gutter = document.getElementById('gutter')!
-  gutter.addEventListener('dblclick', (e) => {
-    const row = (e.target as Element).closest('#gutter > div')
-    if (uri && row)
-      void request('breakpoint', {
-        file: boundPath,
-        line: Array.from(gutter.children).indexOf(row) + 1
-      }).catch(error)
-  })
+  editor.onLineDoubleClick = (line) => {
+    if (uri) void request('breakpoint', { file: boundPath, line }).catch(error)
+  }
 
   let stamp = ''
   async function poll() {
@@ -542,16 +465,14 @@ export function languageEditor(
         const d = await request('diagnostics'),
           key = JSON.stringify(d)
         if (d.version !== version || editor.value !== last) return
-        for (const row of Array.from(
-          gutter.querySelectorAll('.bp-on,.bp-pending')
-        ))
-          row.classList.remove('bp-on', 'bp-pending')
-        for (const line of d.breaks ?? [])
-          gutter.children[line - 1]?.classList.add(
-            d.verified?.includes(line) ? 'bp-on' : 'bp-pending'
-          )
         if (key !== stamp) {
           stamp = key
+          editor.setBreakpoints(
+            (d.breaks ?? []).map((line: number) => ({
+              line,
+              verified: !!d.verified?.includes(line)
+            }))
+          )
           diagnostics = d.items
           issues.replaceChildren()
           for (const item of diagnostics.slice(0, 80))
@@ -573,8 +494,7 @@ export function languageEditor(
   void poll()
   orca.plugin.on('ide.reveal', (p: any) => {
     if (p.uri === uri) {
-      goto(p, p.end)
-      if (p.scroll != null) editor.scrollTop = p.scroll
+      goto(p, p.end, p.scroll)
     }
   })
   window.addEventListener(
@@ -582,7 +502,6 @@ export function languageEditor(
     () => {
       disposed = true
       clearTimeout(timer)
-      clearTimeout(hoverTimer)
       if (uri) void request('close').catch(() => {})
     },
     { once: true }
@@ -593,7 +512,6 @@ export function languageEditor(
     },
     changed,
     navigate,
-    query,
-    decorate
+    query
   }
 }
