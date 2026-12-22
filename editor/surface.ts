@@ -140,6 +140,22 @@ const closingLabels = StateField.define<ReturnType<typeof drawClosing>>({
   provide: (field) => EditorView.decorations.from(field, (value) => value.marks)
 })
 
+const setPaused = StateEffect.define<number | null>()
+const pausedLine = StateField.define<RangeSet<unknown>>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let next = tr.docChanged ? value.map(tr.changes) : value
+    for (const effect of tr.effects)
+      if (effect.is(setPaused))
+        next =
+          effect.value === null
+            ? Decoration.none
+            : Decoration.set([Decoration.line({ class: 'cm-paused' }).range(effect.value)])
+    return next
+  },
+  provide: (field) => EditorView.decorations.from(field)
+})
+
 type Folds = Map<number, { from: number; to: number }>
 const setFolds = StateEffect.define<Folds>()
 /** What can be folded, by the end of its first line. The widest range wins a line, as in VS Code. */
@@ -296,6 +312,7 @@ export class CodeSurface {
           folding,
           links,
           closingLabels,
+          pausedLine,
           highlightSpecialChars(),
           history(),
           drawSelection(),
@@ -511,6 +528,11 @@ export class CodeSurface {
   }
   private lineStart(line: number) {
     return this.view.state.doc.line(line).from
+  }
+  /** Marks the line where the debugged app is paused; lines count from 1. */
+  setPausedLine(line: number | null) {
+    const on = line !== null && line >= 1 && line <= this.view.state.doc.lines
+    this.view.dispatch({ effects: setPaused.of(on ? this.lineStart(line) : null) })
   }
   setBreakpoints(marks: { line: number; verified: boolean }[]) {
     const lines = new Map(marks.map((mark) => [mark.line, mark.verified]))

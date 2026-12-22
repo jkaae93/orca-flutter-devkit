@@ -13,6 +13,7 @@ import { join, resolve, relative, isAbsolute, sep, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { LanguageWorkspace } from './ide-language'
 import { initialProfile } from './ide-profile'
+import { launchConfigs } from './launch-config'
 import { AppRun, TestRun, type Profile, type Breakpoint } from './ide-session'
 
 export function inside(root: string, file: string) {
@@ -443,7 +444,7 @@ export function registerIde(
       }
     })()
   }
-  async function start(w: Space, id: string, p: Profile) {
+  async function start(w: Space, id: string, p: Profile, debug = false) {
     const storeKey = 'ide.profile.' + id
     const cwd = inside(w.root, p.folder || '.')
     inside(cwd, p.entry)
@@ -471,6 +472,10 @@ export function registerIde(
     if (existing) {
       w.selectedId = existing.id
       if (p.autoReload) w.reloadId = existing.id
+      if (debug) {
+        existing.autoDebug = true
+        attachWhenReady(w, id, existing)
+      }
       changed()
       return existing.id
     }
@@ -496,6 +501,7 @@ export function registerIde(
           ].slice(-20)
         ).catch(() => orca.log('Could not persist Flutter session status'))
       }
+      attachWhenReady(w, id, run)
       if (!disposed) changed()
     }
     const run = new AppRun(
@@ -509,13 +515,81 @@ export function registerIde(
       ),
       p,
       (uri, line, char) => reveal(w, id, fileURLToPath(uri), line, char),
-      remember
+      remember,
+      (path) => {
+        try {
+          return !!inside(w.root, path)
+        } catch {
+          return false
+        }
+      },
+      debug && p.mode === 'debug'
     )
     w.runs.set(run.id, run)
     w.selectedId = run.id
     remember()
     if (p.autoReload) w.reloadId = run.id
     return run.id
+  }
+  function attachWhenReady(w: Space, id: string, run: AppRun) {
+    if (!run.autoDebug || !run.vm || run.debug.state !== 'off') return
+    run.autoDebug = false
+    void loadBreakpoints(w, id)
+      .then(() => run.attach(w.breaks))
+      .catch((e) => {
+        run.error = String(e)
+        if (!disposed) changed()
+      })
+  }
+  async function startSaved(w: Space, id: string, device: string | null, debug = false) {
+    const saved = await orca.storage.get('ide.profile.' + id)
+    const profile: Profile =
+      saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? (saved as unknown as Profile)
+        : initialProfile(
+            String((await orca.settings.get()).extraRunArgs || ''),
+            device ?? ''
+          )
+    return start(w, id, { ...profile, device: device ?? profile.device }, debug)
+  }
+  /** What the debug keys do. The answer names what happened, for the caller to put into words. */
+  async function debugStep(w: Space, id: string, op: string) {
+    const run = selected(id)
+    if (op === 'start') {
+      if (!run) {
+        const device = await orca.storage.get('selectedDeviceId')
+        const started = w.runs.get(
+          await startSaved(w, id, typeof device === 'string' ? device : null, true)
+        )
+        return started?.profile.mode === 'debug' ? 'starting' : 'startingWithoutDebugger'
+      }
+      if (run.debug.state === 'paused') op = 'continue'
+      else if (run.debug.state !== 'off') return 'running'
+      else if (run.profile.mode !== 'debug') return 'notDebugMode'
+      else {
+        run.autoDebug = true
+        attachWhenReady(w, id, run)
+        return run.vm ? 'attaching' : 'starting'
+      }
+    }
+    if (!run) return 'noSession'
+    if (op === 'stop') {
+      await run.stop()
+      return 'stopped'
+    }
+    if (op === 'restart') {
+      await run.reload(true)
+      return 'restarted'
+    }
+    if (!['continue', 'pause', 'next', 'stepIn', 'stepOut'].includes(op))
+      throw Error('Unknown debugger command')
+    const { peer, state } = run.debug
+    if (!peer || state !== (op === 'pause' ? 'running' : 'paused'))
+      return op === 'pause' ? 'notRunning' : 'notPaused'
+    let threadId = run.debug.thread
+    if (op === 'pause') threadId = (await peer.request('threads', {})).threads?.[0]?.id
+    await peer.request(op, { threadId })
+    return op
   }
   orca.panels.handle('ide.request', async (raw, ctx) => {
     const q = raw as any
@@ -779,7 +853,8 @@ export function registerIde(
         const { lang, uri } = live()
         await lang.ensureConnected()
         await loadBreakpoints(w, q.workspaceId)
-        const path = fileURLToPath(uri)
+        const path = fileURLToPath(uri),
+          run = selected(q.workspaceId)
         return {
           version: lang.docs.get(uri)?.version,
           items: lang.diagnostics.get(uri) ?? [],
@@ -789,7 +864,9 @@ export function registerIde(
               .get(uri)
               ?.map((l) => ({ ...l.range.end, label: l.label })) ?? null,
           breaks: w.breaks.get(path)?.map((bp) => bp.line) ?? [],
-          verified: selected(q.workspaceId)?.verified.get(path) ?? []
+          paused:
+            run?.debug.at && inside(w.root, run.debug.at.path) === path ? run.debug.at.line : null,
+          verified: run?.verified.get(path) ?? []
         }
       }
       case 'remember': {
@@ -886,6 +963,10 @@ export function registerIde(
         ])
         return true
       }
+      case 'launchConfigs':
+        return launchConfigs(w.root)
+      case 'debug':
+        return debugStep(w, q.workspaceId, String(q.op))
       case 'profile':
         return await orca.storage.get(storeKey)
       case 'state': {
@@ -1015,14 +1096,34 @@ export function registerIde(
         w.tests.set(run.id, run)
         return run.id
       }
+      case 'breakpoint': {
+        await loadBreakpoints(w, q.workspaceId)
+        const path = inside(w.root, q.file),
+          line = Number(q.line)
+        if (!Number.isInteger(line) || line < 1) throw Error('Invalid line')
+        const lines = w.breaks.get(path) ?? []
+        const condition = String(q.condition ?? '').trim()
+        const existing = lines.find((bp) => bp.line === line)
+        const next = lines.filter((bp) => bp.line !== line)
+        if (!existing || (condition && condition !== existing.condition))
+          next.push(condition ? { line, condition } : { line })
+        w.breaks.set(path, next)
+        await orca.storage.set(
+          'ide.breaks.' + q.workspaceId,
+          Object.fromEntries(w.breaks)
+        )
+        const target = q.id ? w.runs.get(q.id) : selected(q.workspaceId)
+        const result = await target?.setBreakpoints(path, next)
+        return (
+          result?.breakpoints ??
+          next.map((bp) => ({ line: bp.line, verified: false }))
+        )
+      }
       case 'cancelTest':
         w.tests.get(q.id)?.stop()
         return true
     }
-    const run =
-      q.action === 'breakpoint' && !q.id
-        ? selected(q.workspaceId)
-        : w.runs.get(q.id)
+    const run = w.runs.get(q.id)
     if (!run) throw Error('Select a session')
     switch (q.action) {
       case 'reload':
@@ -1070,31 +1171,6 @@ export function registerIde(
         await run.attach(w.breaks)
         return true
       }
-      case 'breakpoint': {
-        await loadBreakpoints(w, q.workspaceId)
-        const path = inside(w.root, q.file),
-          line = Number(q.line)
-        if (!Number.isInteger(line) || line < 1) throw Error('Invalid line')
-        const lines = w.breaks.get(path) ?? []
-        const condition = String(q.condition ?? '').trim()
-        const existing = lines.find((bp) => bp.line === line)
-        const next = lines.filter((bp) => bp.line !== line)
-        if (!existing || (condition && condition !== existing.condition))
-          next.push(condition ? { line, condition } : { line })
-        w.breaks.set(path, next)
-        await orca.storage.set(
-          'ide.breaks.' + q.workspaceId,
-          Object.fromEntries(w.breaks)
-        )
-        const result = await run.debug.peer?.request('setBreakpoints', {
-          source: { path },
-          breakpoints: next
-        })
-        return (
-          result?.breakpoints ??
-          next.map((bp) => ({ line: bp.line, verified: false }))
-        )
-      }
       case 'dap': {
         const debug = run.debug
         if (
@@ -1139,16 +1215,7 @@ export function registerIde(
     afterSave,
     selected,
     async startDefault(id: string, root: string, device: string | null) {
-      const w = await space(id, root),
-        saved = await orca.storage.get('ide.profile.' + id)
-      const profile: Profile =
-        saved && typeof saved === 'object' && !Array.isArray(saved)
-          ? (saved as unknown as Profile)
-          : initialProfile(
-              String((await orca.settings.get()).extraRunArgs || ''),
-              device ?? ''
-            )
-      return start(w, id, { ...profile, device: device ?? profile.device })
+      return startSaved(await space(id, root), id, device)
     },
     async reveal(
       id: string,

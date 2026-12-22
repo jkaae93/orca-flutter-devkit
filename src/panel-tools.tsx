@@ -18,6 +18,7 @@ import {
 } from 'orca'
 import { initialProfile } from './ide-profile'
 import type { Profile } from './ide-session'
+import type { LaunchConfig } from './launch-config'
 import type { Review } from './review-types'
 import type { FlutterState } from './protocol'
 
@@ -70,6 +71,8 @@ const blank = () => ({
   profile: initialProfile('', ''),
   args: '[]',
   profiles: [] as { name: string; value: Profile }[],
+  launch: [] as LaunchConfig[],
+  launchName: '',
   name: '',
   loaded: false,
   runs: [] as Run[],
@@ -167,6 +170,8 @@ function call<T = any>(name: string, params: object = {}): Promise<T> {
 }
 const ide = (action: string, params: object = {}) =>
   call('ide.request', { action, ...params })
+/** Drives the managed session from the Run card, with the same commands as the editor's keys. */
+export const debug = (op: string) => ide('debug', { op })
 const review = (action: string, params: object = {}) =>
   call('review.' + action, params)
 export function toolsWorkspace(s: FlutterState) {
@@ -516,6 +521,50 @@ export function toolsContent(ko: boolean) {
                   })
               }
             )}
+            {btn(t('Read VS Code launch.json', 'VS Code launch.json 읽기'), async () => {
+              const launch: LaunchConfig[] = await ide('launchConfigs')
+              patch({
+                launch,
+                launchName: '',
+                notice: launch.length
+                  ? ''
+                  : t(
+                      'No Dart launch configuration in .vscode/launch.json',
+                      '.vscode/launch.json에 Dart 실행 구성이 없습니다'
+                    )
+              })
+            })}
+            {m.launch.length
+              ? choose(
+                  t('VS Code configurations', 'VS Code 구성'),
+                  m.launchName,
+                  m.launch.map((c) => ({
+                    value: c.name,
+                    label: c.error ? c.name + ' · ' + c.error : c.name
+                  })),
+                  (launchName) => {
+                    const c = m.launch.find((row) => row.name === launchName)
+                    if (!c?.profile) {
+                      patch({ notice: (c?.name ?? '') + ' · ' + (c?.error ?? '') })
+                      return
+                    }
+                    // launch.json rarely names a device; keep the one that is chosen here.
+                    const value = {
+                      ...c.profile,
+                      device: c.profile.device || m.profile.device
+                    }
+                    patch({
+                      launchName,
+                      name: launchName,
+                      profile: value,
+                      args: JSON.stringify(value.args),
+                      notice: c.ignored.length
+                        ? t('Not applied: ', '적용하지 않은 설정: ') + c.ignored.join(', ')
+                        : ''
+                    })
+                  }
+                )
+              : null}
             {input(t('Configuration name', '구성 이름'), m.name, (name) =>
               patch({ name })
             )}
@@ -678,8 +727,7 @@ export function toolsContent(ko: boolean) {
                       .map((v: any) => (v.verified ? '● ' : '○ ') + v.line)
                       .join(' ')
                   })
-                },
-                !r
+                }
               )}
               {['pause', 'continue', 'next', 'stepIn', 'stepOut'].map(
                 (method) =>

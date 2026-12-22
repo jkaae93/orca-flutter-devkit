@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { previewRename, applyRename } from './ide-workspace-edit'
 import { testDeclarations, coverageReport } from './ide-discovery'
 import { initialProfile } from './ide-profile'
+import { launchConfigs } from './launch-config'
 import { test, assert, mockHost, mountWorker } from 'orca/testing'
 import {
   mkdtempSync,
@@ -423,6 +424,130 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
     assert.deepEqual(await run('d', 2), { changes: { d: [] } })
   } finally {
     lang.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('imports Dart launch configurations and says what it cannot use', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-launch-')))
+  try {
+    for (const dir of ['.vscode', 'lib', 'app/lib', 'test']) mkdirSync(join(root, dir), { recursive: true })
+    for (const file of ['pubspec.yaml', 'app/pubspec.yaml', 'lib/main.dart', 'app/lib/dev.dart', 'test/a_test.dart'])
+      writeFileSync(join(root, file), '')
+    assert.deepEqual(launchConfigs(root), [])
+    writeFileSync(
+      join(root, '.vscode/launch.json'),
+      `{
+  // comment with "quotes"
+  "configurations": [
+    {"name": "plain", "type": "dart", "request": "launch", "args": ["--dart-define=URL=http://a//b, }"]},
+    {"name": "dev", "type": "dart", "request": "launch", "cwd": "app", "program": "lib/dev.dart",
+     "flutterMode": "profile", "deviceId": "ios", "toolArgs": ["--flavor", "dev"], "env": {"A": "1"},}, /* x */
+    {"name": "root program", "type": "dart", "request": "launch", "program": "\${workspaceFolder}/app/lib/dev.dart"},
+    {"name": "input", "type": "dart", "request": "launch", "args": ["\${input:flavor}"]},
+    {"name": "outside", "type": "dart", "request": "launch", "cwd": ".."},
+    {"name": "test", "type": "dart", "request": "launch", "program": "test/a_test.dart"},
+    {"name": "missing", "type": "dart", "request": "launch", "program": "lib/none.dart"},
+    {"name": "attach", "type": "dart", "request": "attach"},
+    {"name": "node", "type": "node", "request": "launch"},
+  ],
+}`
+    )
+    const [plain, dev, program, ...bad] = launchConfigs(root)
+    assert.deepEqual(plain.profile?.args, ['--dart-define=URL=http://a//b, }'])
+    assert.deepEqual([plain.profile?.folder, plain.profile?.entry, plain.profile?.mode], ['.', 'lib/main.dart', 'debug'])
+    assert.deepEqual(dev, {
+      name: 'dev',
+      ignored: ['env'],
+      profile: { folder: 'app', entry: 'lib/dev.dart', device: 'ios', flavor: 'dev', mode: 'profile', args: [], autoReload: false }
+    })
+    assert.deepEqual([program.profile?.folder, program.profile?.entry], ['app', 'lib/dev.dart'])
+    assert.deepEqual(bad.map((c) => [c.name, !!c.error]), [['input', true], ['outside', true], ['test', true], ['missing', true]])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('F5 starts the saved app, attaches with stored breakpoints and marks the paused line', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-debug-')))
+  const bin = join(root, 'flutter')
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const log=s=>console.log(JSON.stringify([s]))
+if(!process.argv.includes('--start-paused'))process.exit(1)
+log({event:'app.start',params:{appId:'x',deviceId:'emulator'}})
+log({event:'app.debugPort',params:{appId:'x',wsUri:'ws://x'}})
+log({event:'app.started',params:{appId:'x'}})
+require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
+  const q=JSON.parse(s)[0];log({id:q.id,result:{code:0}});if(q.method==='app.stop')process.exit(0)})
+`
+  )
+  const path = join(root, 'app')
+  mkdirSync(join(path, 'lib'), { recursive: true })
+  writeFileSync(join(path, 'pubspec.yaml'), 'name: app')
+  writeFileSync(join(path, 'lib/main.dart'), 'main() {}\n')
+  // A debug adapter that pauses when a breakpoint was sent and after every step.
+  writeFileSync(
+    join(root, 'dart'),
+    `#!/usr/bin/env node
+let b=Buffer.alloc(0),line=0
+const send=m=>{const s=JSON.stringify({seq:1,...m});process.stdout.write('Content-Length: '+Buffer.byteLength(s)+'\\r\\n\\r\\n'+s)}
+const stop=()=>send({type:'event',event:'stopped',body:{reason:'step',threadId:7}})
+process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
+  const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return
+  const n=+/Content-Length: (\\d+)/i.exec(b.slice(0,i))[1];if(b.length<i+4+n)return
+  const m=JSON.parse(b.slice(i+4,i+4+n));b=b.slice(i+4+n)
+  let body={}
+  if(m.command==='setBreakpoints'&&m.arguments.source.path.endsWith('main.dart')){line=m.arguments.breakpoints[0].line;body={breakpoints:[{id:5,verified:false}]};setTimeout(()=>send({type:'event',event:'breakpoint',body:{reason:'changed',breakpoint:{id:5,line,verified:true}}}),20)}
+  if(m.command==='stackTrace')body={stackFrames:[{id:1,name:'sdk',line:9,column:1,source:{path:'/usr'}},{id:2,name:'main',line,column:3,source:{path:${JSON.stringify(join(path, 'lib/main.dart'))}}}]}
+  send({type:'response',request_seq:m.seq,success:true,command:m.command,body})
+  if(m.command==='attach')send({type:'event',event:'initialized'})
+  if(m.command==='configurationDone')send({type:'event',event:'stopped',body:{reason:'entry',threadId:7}})
+  if(m.command==='continue')stop()
+  if(m.command==='next'){line++;send({type:'event',event:'continued',body:{threadId:7}});stop()}
+}})
+`
+  )
+  for (const file of ['flutter', 'dart']) chmodSync(join(root, file), 0o755)
+  const workspace = { id: 'w', path, name: 'w', kind: 'worktree' as const, hostId: 'local', branch: 'w' }
+  const host = mockHost({
+    settings: { flutterPath: bin, dartPath: join(root, 'dart') },
+    results: { 'workspace.list': { workspaces: [workspace], truncated: false } }
+  })
+  let service!: ReturnType<typeof registerIde>
+  const opened: string[][] = []
+  const worker = await mountWorker(
+    {
+      default: (orca) => {
+        service = registerIde(orca, () => {}, async (_bin, args) => {
+          opened.push(args)
+          return { code: 0, stdout: '{"ok":true}', stderr: '', timedOut: false }
+        })
+      },
+      deactivate: () => service.dispose()
+    },
+    { host }
+  )
+  const ask = (action: string, extra: object = {}) =>
+    worker.request('ide.request', { workspaceId: 'w', root: path, action, ...extra }) as Promise<any>
+  const debug = (op: string) => ask('debug', { op })
+  try {
+    assert.equal(await debug('next'), 'noSession')
+    assert.deepEqual(await ask('breakpoint', { file: 'lib/main.dart', line: 4 }), [{ line: 4, verified: false }])
+    assert.equal(await debug('start'), 'starting')
+    const run = () => service.selected('w')
+    await until(() => run()?.debug.at?.line === 4)
+    assert.equal(run()?.debug.state, 'paused')
+    await until(() => opened.some((args) => args.includes(join(path, 'lib/main.dart'))))
+    await until(() => run()?.verified.get(join(path, 'lib/main.dart'))?.[0] === 4)
+    assert.equal(await debug('pause'), 'notRunning')
+    assert.equal(await debug('next'), 'next')
+    await until(() => run()?.debug.at?.line === 5)
+    assert.equal(await debug('stop'), 'stopped')
+    await until(() => run() === undefined)
+  } finally {
+    await worker.deactivate()
     rmSync(root, { recursive: true, force: true })
   }
 })

@@ -146,6 +146,39 @@ async function applyTypography(): Promise<boolean> {
   }
 }
 
+/** The debug keys of VS Code. */
+function debugKey(e: KeyboardEvent): string | null {
+  const mod = e.metaKey || e.ctrlKey
+  const key = (mod ? 'Mod+' : '') + (e.shiftKey ? 'Shift+' : '') + (e.altKey ? 'Alt+' : '') + e.key
+  return (
+    {
+      F5: 'start',
+      'Shift+F5': 'stop',
+      'Mod+Shift+F5': 'restart',
+      F6: 'pause',
+      F9: 'breakpoint',
+      F10: 'next',
+      F11: 'stepIn',
+      'Shift+F11': 'stepOut'
+    }[key] ?? null
+  )
+}
+const DEBUG_RESULTS: Record<string, [string, string]> = {
+  starting: ['앱을 시작합니다. 준비되면 디버거를 연결합니다', 'Starting the app; the debugger attaches when it is ready'],
+  startingWithoutDebugger: [
+    '저장된 실행 구성이 debug 모드가 아니어서 디버거 없이 시작합니다',
+    'The saved configuration is not in debug mode; starting without the debugger'
+  ],
+  attaching: ['디버거를 연결합니다', 'Attaching the debugger'],
+  running: ['디버거가 이미 연결되어 있습니다', 'The debugger is already attached'],
+  notDebugMode: ['debug 모드로 실행한 앱만 디버깅할 수 있습니다', 'Only an app in debug mode can be debugged'],
+  noSession: ['실행 중인 앱이 없습니다. F5를 눌러 시작하세요', 'No app is running. Press F5 to start'],
+  notPaused: ['앱이 일시 정지된 상태가 아닙니다', 'The app is not paused'],
+  notRunning: ['디버거가 연결된 실행 중인 앱이 없습니다', 'No running app has a debugger attached'],
+  stopped: ['앱을 중지했습니다', 'Stopped the app'],
+  restarted: ['앱을 다시 시작했습니다', 'Restarted the app']
+}
+
 async function main(): Promise<void> {
   const suggestPopup = document.getElementById('suggest') as HTMLDivElement
   const toast = document.getElementById('toast') as HTMLDivElement
@@ -585,6 +618,21 @@ async function main(): Promise<void> {
         closeSuggest()
         return
       }
+    }
+
+    const debug = debugKey(e)
+    if (debug) {
+      e.preventDefault()
+      if (e.repeat && !['next', 'stepIn', 'stepOut'].includes(debug)) return
+      const done =
+        debug === 'breakpoint'
+          ? language.toggleBreakpoint(editor.value.slice(0, editor.selectionStart).split('\n').length)
+          : language.debug(debug).then((result) => {
+              const text = DEBUG_RESULTS[result]
+              if (text) showToast(text[orca.locale?.startsWith('ko') ? 0 : 1])
+            })
+      done.catch((error) => showToast(String(error), 'warn'))
+      return
     }
 
     if (e.key === 'F12') {

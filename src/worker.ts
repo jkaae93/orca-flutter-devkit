@@ -183,7 +183,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       project: {
         ...project,
         running: project.running || !!managed,
-        ...(managed ? { sessionState: managed.state } : {}),
+        ...(managed ? { sessionState: managed.state, debugState: managed.debug.state } : {}),
         canReload: managed
           ? managed.state === 'running' && managed.profile.mode === 'debug'
           : project.running

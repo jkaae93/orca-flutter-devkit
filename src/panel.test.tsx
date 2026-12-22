@@ -334,3 +334,38 @@ test('matches project names and compound suffixes before general file extensions
   assert.equal(browserIconPath('.git', true), undefined)
   assert.equal(browserIconPath('file.unknown'), undefined)
 })
+
+test('puts the debugger controls first while the app is paused', async () => {
+  const ops: string[] = []
+  const project = {
+    workspaceId: 'ws-1',
+    workspaceName: 'my_flutter_app',
+    workspacePath: '/repo/my_flutter_app',
+    isFlutterProject: true,
+    packageName: 'my_flutter_app',
+    activeTerminalId: null,
+    running: false
+  }
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState({ project }),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'ide.request': (input: unknown) => {
+        const { action, op } = input as { action: string; op: string }
+        if (action === 'debug') ops.push(op)
+        return op
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  await panel.press({ role: 'button', text: 'Debug' })
+  const running = { ...project, running: true, canReload: true, sessionState: 'running' }
+  await panel.post('flutter.stateChanged', makeState({ project: { ...running, debugState: 'running' } }))
+  await panel.press({ role: 'button', text: 'Pause' })
+  await panel.post('flutter.stateChanged', makeState({ project: { ...running, debugState: 'paused' } }))
+  await panel.press({ role: 'button', text: 'Step over' })
+  await panel.press({ role: 'button', text: 'Continue' })
+  assert.deepEqual(ops, ['start', 'pause', 'next', 'continue'])
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})

@@ -2,6 +2,9 @@ import type { Profile } from './ide-session'
 
 /** Preserve quoted argument boundaries without running a shell. */
 export function initialProfile(raw: string, device: string): Profile {
+  return profileFromArgs(splitArgs(raw), device)
+}
+function splitArgs(raw: string) {
   const args: string[] = []
   let token = '',
     quote = '',
@@ -34,6 +37,10 @@ export function initialProfile(raw: string, device: string): Profile {
   }
   if (quote) throw Error('Unclosed quote in extraRunArgs')
   if (started) args.push(token)
+  return args
+}
+/** Moves the arguments that a profile has fields for into those fields. */
+export function profileFromArgs(args: string[], device: string): Profile {
   const p: Profile = {
     folder: '.',
     entry: 'lib/main.dart',

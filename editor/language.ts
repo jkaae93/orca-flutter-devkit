@@ -551,8 +551,12 @@ export function languageEditor(editor: CodeSurface) {
     await request('test', { ...src, name })
     status.textContent = (name || src.file) + ' · Flutter → Run → Test results'
   })
+  async function toggleBreakpoint(line: number) {
+    if (!uri) throw Error(korean ? 'Dart 파일을 먼저 연결하세요' : 'Bind Dart file first')
+    await request('breakpoint', { file: boundPath, line })
+  }
   editor.onLineDoubleClick = (line) => {
-    if (uri) void request('breakpoint', { file: boundPath, line }).catch(error)
+    if (uri) void toggleBreakpoint(line).catch(error)
   }
 
   let foldsFor = 0
@@ -585,6 +589,7 @@ export function languageEditor(editor: CodeSurface) {
               verified: !!d.verified?.includes(line)
             }))
           )
+          editor.setPausedLine(d.paused ?? null)
           if (d.closing) editor.setClosingLabels(d.closing)
           diagnostics = d.items
           issues.replaceChildren()
@@ -629,7 +634,9 @@ export function languageEditor(editor: CodeSurface) {
     },
     changed,
     codeActions,
+    debug: (op: string): Promise<string> => request('debug', { op }),
     navigate,
-    query
+    query,
+    toggleBreakpoint
   }
 }
