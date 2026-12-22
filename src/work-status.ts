@@ -253,7 +253,11 @@ export class WorkChecks {
       const cases = [...run.cases.values()]
       passed += cases.filter((c) => c.state === 'passed').length
       const failed = cases.filter((c) => c.state === 'failed')
-      items.push(...failed.map((c) => ({ file: relative(this.root, resolve(dir, c.file)), line: c.line, text: c.name })))
+      items.push(...failed.map((c) => ({ file: relative(this.root, resolve(dir, c.file)), line: c.line,
+        // A file that does not compile is reported as a test named "loading".
+        text: c.name.startsWith('loading ')
+          ? c.error.split('\n').find((s) => s.includes('Error:'))?.trim() || c.name
+          : c.name })))
       if (run.state === 'failed' && !failed.length)
         items.push({ text: run.output.trim().split('\n').at(-1) || 'flutter test failed' })
       for (const c of run.coverage) {

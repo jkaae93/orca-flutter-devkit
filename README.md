@@ -52,7 +52,7 @@ Edit Dart, run Flutter on a device, and ask an agent about selected code with An
     - Monorepo `import 'package:...'` path completion
     - **BLoC / Cubit snippets** (`bloc`, `cubit`, `blocbuilder`, `bloclistener`, `blocconsumer`, `blocprovider`, `blocselector`, `multiblocprovider`, `repositoryprovider`, `freezedClass`)
     - **Awesome Flutter snippets** (`stless`, `stful`, `statelessW`, `statefulW`, `listViewB`, `listViewS`, `gridViewB`, `singleChildSV`, `futureBldr`, `streamBldr`, `animatedBldr`, `customPainter`, `initS`, `dis`, `didChangeD`, `didUpdateW`, `impm`, `impc`, `debugP`)
-  - **Quick Refactor (`Cmd/Ctrl + .`)**: `Wrap with Padding / Center / Column / Row / SizedBox / Expanded / Container / BlocBuilder`.
+  - **Quick Fix and Refactor (`Cmd/Ctrl + .`)**: The SDK's fixes and refactorings, such as extracting a widget or a method, plus `Wrap with Padding / Center / Column / Row / SizedBox / Expanded / Container / BlocBuilder`.
   - **Inline Flutter Color Preview**: Highlights `Color(0xAARRGGBB)`, `Color.fromARGB/RGBO`, and `Colors.*` with live color swatches without shifting caret alignment.
 - **Format on Save**: Runs `dart format` automatically on `.dart` explicit save via Orca's `editor.save.before` hook.
 - **Widget File Templates**: Create `Flutter StatelessWidget` and `Flutter StatefulWidget` files from Orca's `+` menu or Command Palette.
@@ -105,9 +105,15 @@ Open a local Flutter workspace. A file opened from the Flutter panel or by navig
 
 Choose **Flutter → Run → Managed run** to launch the selected device, or choose **Run tools → Configuration and debugger** for a named configuration. Set the package directory, entry point, device, flavor, build mode, SDK and argument array. The plugin also recognizes a package’s FVM SDK. Enable **Hot reload after save** to reload the selected debug app after the formatted file reaches disk. The original terminal Run command remains available.
 
-In **Configuration and debugger**, select a session to open Inspector, attach a debugger, pause, step or inspect frame variables. Double-click a bound file’s line number to toggle a breakpoint for the selected session. A hollow marker is pending verification. Inspector source navigation requires the application’s DTD connection. A closed source file may open in Source first. Bind its Navigator to restore the requested range.
+In **Configuration and debugger**, select a session to open Inspector, attach a debugger, pause, step or inspect frame variables. In Navigator, F5 starts or continues debugging, F9 toggles a breakpoint, F10, F11 and Shift+F11 step, F6 pauses, Shift+F5 stops and Cmd/Ctrl+Shift+F5 restarts. **Read VS Code launch.json** fills a configuration from `.vscode/launch.json`; settings it cannot apply are listed. Double-click a bound file’s line number to toggle a breakpoint, with or without a session. A hollow marker is pending verification. Inspector source navigation requires the application’s DTD connection. A closed source file may open in Source first. Bind its Navigator to restore the requested range.
 
-Run tests by package, file or exact test name. In Navigator, **Run test** can reuse a unique test name reported at the current declaration line by a previous run. **Run tools → Test results** retains prior runs, links failures to source and reruns failures. Session output and test errors can be edited before sharing them with the existing agent question composer. Android Logcat uses the managed session’s device and an explicitly selected installed application.
+Run tests by package, file or exact test name. In Navigator, the mark beside a test runs it and shows its last result. **Run test** can reuse a unique test name reported at the current declaration line by a previous run. **Run tools → Test results** retains prior runs, links failures to source and reruns failures. Session output and test errors can be edited before sharing them with the existing agent question composer. Android Logcat uses the managed session’s device and an explicitly selected installed application.
+
+After you apply a suggested edit, the question shows new analysis errors at once and runs the related tests when you save the file. On a line with an error or a failed test, Cmd/Ctrl+. also offers to ask about it; likely secrets are hidden, and nothing is sent until you confirm.
+
+**Flutter → Work** lists what the changes since the default branch still need: formatting, analysis errors and tests, and translations, generated code, change checklists and pinned questions when the change involves them. Coverage is required only while you set a goal. Results expire when the code changes. The tab also keeps issue links per branch, reads the branch's pull request with your GitHub CLI when you ask, and writes a summary to copy.
+
+Inline AI suggestions are off by default. After you turn them on in the settings, Option/Alt+\ sends the code around the cursor to the local Codex CLI; Tab inserts the suggestion and Esc dismisses it.
 
 For the local development checkout, open the Flutter panel with `orca plugin open jkaae93.flutter --panel flutter`.
 

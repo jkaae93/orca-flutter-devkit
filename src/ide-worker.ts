@@ -996,7 +996,8 @@ export function registerIde(
         const declared = testDeclarations((await lang.symbols(uri)) ?? [])
         const cases = casesIn(w, file)
         const last = [...w.tests.values()].findLast(
-          (run) => run.file && resolve(run.cwd, run.file) === file
+          (run) =>
+            (run.file && resolve(run.cwd, run.file) === file) || cases.some((row) => row.run === run)
         )
         return {
           folder: relative(w.root, dir),
@@ -1366,6 +1367,9 @@ export function registerIde(
     selected,
     async startDefault(id: string, root: string, device: string | null) {
       return startSaved(await space(id, root), id, device)
+    },
+    async debug(id: string, root: string, op: string) {
+      return debugStep(await space(id, root), id, op)
     },
     async reveal(
       id: string,

@@ -424,3 +424,22 @@ test('runs flutter app, sends hot reload, and analyzes workspace', async (t) => 
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
+
+test('debug commands say when there is nothing to debug', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-debug-command-')))
+  const workspace = { id: 'w', path: root, name: 'w', kind: 'worktree' as const, hostId: 'local', branch: 'w' }
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [workspace], truncated: false },
+      'workspace.readContext': { workspaceId: 'w', displayName: 'w', branch: 'w', terminals: [] }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    assert.equal(await worker.command('flutter.debugPause'), 'No app is running')
+    assert.equal(await worker.command('flutter.debugStepOver'), 'No app is running')
+  } finally {
+    await worker.deactivate()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

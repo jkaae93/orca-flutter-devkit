@@ -910,6 +910,28 @@ export default function activate(orca: OrcaWorkerApi): void {
     const res = await sendRunKey('q', 'Stop')
     return res.ok ? 'Stopped Flutter session' : 'No running Flutter session'
   })
+  const debugResults: Record<string, string> = {
+    starting: 'Starting the app; the debugger attaches when it is ready',
+    startingWithoutDebugger: 'The saved configuration is not in debug mode; starting without the debugger',
+    attaching: 'Attaching the debugger',
+    running: 'The debugger is already attached',
+    notDebugMode: 'Only an app in debug mode can be debugged',
+    noSession: 'No app is running',
+    notPaused: 'The app is not paused',
+    notRunning: 'No running app has a debugger attached'
+  }
+  for (const [command, op] of [
+    ['flutter.debugStart', 'start'],
+    ['flutter.debugPause', 'pause'],
+    ['flutter.debugStepOver', 'next'],
+    ['flutter.debugStepInto', 'stepIn'],
+    ['flutter.debugStepOut', 'stepOut']
+  ])
+    orca.commands.register(command, async () => {
+      await syncProjectContext()
+      if (!project.workspaceId || !project.workspacePath) return 'Open a local Flutter workspace'
+      return debugResults[await ide.debug(project.workspaceId, project.workspacePath, op)]
+    })
   orca.commands.register('flutter.pubGet', async () => {
     await runSimpleTerminalCommand('Flutter Pub Get', 'pub get')
     return 'Running flutter pub get'
