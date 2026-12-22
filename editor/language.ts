@@ -608,6 +608,7 @@ export function languageEditor(editor: CodeSurface) {
   void poll()
   autoBind()
   orca.plugin.on('ide.opened', autoBind)
+  orca.plugin.on('ide.ping', () => void request('alive').catch(() => {}))
   orca.plugin.on('ide.reveal', (p: any) => {
     if (p.uri === uri) {
       goto(p, p.end, p.scroll)

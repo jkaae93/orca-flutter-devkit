@@ -141,6 +141,7 @@ export function registerIde(
     }
   >()
   const spaces = new Map<string, Space>()
+  const alive = new Map<string, () => void>()
   const owners = new Map<
     string,
     { w: Space; uri: string; lang: LanguageWorkspace }
@@ -283,6 +284,31 @@ export function registerIde(
           )
       }
     w.breaksReady = true
+  }
+  function release(id: string) {
+    const d = owners.get(id)
+    previews.delete(id)
+    if (!d) return
+    d.lang.close(d.uri, id)
+    owners.delete(id)
+    // Orca recreates the frame when its tab is shown again; that frame may bind by itself too.
+    const path = fileURLToPath(d.uri)
+    if (existsSync(path)) d.w.opening.set(path, Date.now() + 3600000)
+  }
+  /** Orca never says that a frame is gone, so ask the one holding this file, and take it back. */
+  async function releaseGone(uri: string, asking: string) {
+    const id = [...owners].find(([key, d]) => key !== asking && d.uri === uri)?.[0]
+    if (!id) return
+    const answered = await new Promise<boolean>((done) => {
+      const timer = setTimeout(() => done(false), 700)
+      alive.set(id, () => {
+        clearTimeout(timer)
+        done(true)
+      })
+      orca.panels.post('ide.ping', {}, { panel: id })
+    })
+    alive.delete(id)
+    if (!answered) release(id)
   }
   async function sameText(w: Space, text: string) {
     const size = Buffer.byteLength(text)
@@ -538,6 +564,7 @@ export function registerIde(
         lang = new LanguageWorkspace(w.root, sdk, changed)
         w.languages.set(sdk, lang)
       }
+      await releaseGone(uri, owner)
       await lang.sync(uri, owner, q.text, q.version)
       if (prior && (prior.uri !== uri || prior.lang !== lang))
         prior.lang.close(prior.uri, owner)
@@ -687,24 +714,25 @@ export function registerIde(
         const now = Date.now()
         for (const [path, until] of w.opening)
           if (until < now) w.opening.delete(path)
-        if (!w.opening.size || owners.has(owner)) return null
+        const held = [...owners.values()].some((d) => d.w === w)
+        if ((!w.opening.size && !held) || owners.has(owner)) return null
         const matches = await sameText(w, q.text)
-        if (matches.length !== 1 || !w.opening.delete(inside(w.root, matches[0])))
-          return null
+        if (matches.length !== 1) return null
+        const path = inside(w.root, matches[0])
+        await releaseGone(pathToFileURL(path).href, owner)
+        if (!w.opening.delete(path)) return null
         return { file: matches[0], ...(await bind(matches[0])) }
       }
       case 'close': {
-        previews.delete(owner)
-        const d = owners.get(owner)
-        if (d) {
-          d.lang.close(d.uri, owner)
-          owners.delete(owner)
-          // Orca recreates the frame when its tab is shown again; that frame may bind by itself too.
-          if (existsSync(fileURLToPath(d.uri)))
-            d.w.opening.set(fileURLToPath(d.uri), Date.now() + 3600000)
-        }
+        const bound = owners.has(owner)
+        release(owner)
+        // The frame that replaces this one may have asked already.
+        if (bound) orca.panels.post('ide.opened', {})
         return true
       }
+      case 'alive':
+        alive.get(owner)?.()
+        return true
       case 'sync': {
         const { lang, uri } = live()
         await lang.sync(uri, owner, q.text, q.version)

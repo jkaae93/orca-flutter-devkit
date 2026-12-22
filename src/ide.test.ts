@@ -260,7 +260,10 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
         // The test kit calls every handler as a panel; these requests come from an editor.
         const handle = ((name: string, fn: (input: unknown, ctx: any) => unknown) =>
           orca.panels.handle(name as never, ((input: unknown, ctx: any) =>
-            fn(input, { ...ctx, panel: { ...ctx.panel, surface: 'editor' } })) as never)) as never
+            fn(input, {
+              ...ctx,
+              panel: { ...ctx.panel, id: (input as any).frame, surface: 'editor' }
+            })) as never)) as never
         const editorOrca = {
           ...orca,
           panels: { post: orca.panels.post.bind(orca.panels), handle }
@@ -276,10 +279,10 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
     },
     { host }
   )
-  const ask = (action: string, extra: object = {}) =>
+  const ask = (action: string, extra: object = {}, frame = 'frame-1') =>
     worker.request(
       'ide.request',
-      { workspaceId: 'w', root: path, action, ...extra },
+      { workspaceId: 'w', root: path, action, frame, ...extra },
       { panel: 'dart-navigator' }
     )
   const autoBind = (text: string) => ask('autoBind', { text, version: 1 }) as Promise<any>
@@ -313,6 +316,17 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
     await ask('close')
     assert.equal(await autoBind(texts['one.dart']), null)
     writeFileSync(join(path, 'one.dart'), texts['one.dart'])
+    assert.equal((await autoBind(texts['one.dart'])).file, 'one.dart')
+
+    // Orca can replace a frame without the old one saying goodbye. Only a silent one gives way.
+    const second = () => ask('autoBind', { text: texts['one.dart'], version: 1 }, 'frame-2') as Promise<any>
+    const refused = second()
+    await until(() => worker.posts.at(-1)?.event === 'ide.ping')
+    await ask('alive')
+    assert.equal(await refused, null)
+    assert.equal((await second()).file, 'one.dart')
+    await assert.rejects(() => ask('sync', { text: 'x', version: 2 }), /Bind a Dart file/)
+    await ask('close', {}, 'frame-2')
     assert.equal((await autoBind(texts['one.dart'])).file, 'one.dart')
 
     // An open that Orca refused leaves nothing to bind.
