@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { LanguageWorkspace } from './ide-language'
 import { registerIde } from './ide-worker'
 import { SdkPeer } from './sdk-peer'
 
@@ -24,6 +25,7 @@ async function until(check: () => boolean | Promise<boolean>) {
   }
   throw Error('Expected event did not arrive')
 }
+
 test('SDK framing preserves UTF-8 across chunks and rejects outstanding requests on exit', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'orca-peer-')),
     file = join(dir, 'sdk.cjs')
@@ -312,6 +314,49 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
     assert.equal(await autoBind(texts['one.dart']), null)
   } finally {
     await worker.deactivate()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('keeps closing labels only for the text the analyzer last saw', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-closing-')))
+  const dart = join(root, 'dart')
+  // Labels every document except one that says "wait", and only when asked to at startup.
+  writeFileSync(
+    dart,
+    `#!/usr/bin/env node
+let b=Buffer.alloc(0),on=false
+const tx=m=>{const s=JSON.stringify({jsonrpc:'2.0',...m});process.stdout.write('Content-Length: '+Buffer.byteLength(s)+'\\r\\n\\r\\n'+s)}
+process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
+  const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return
+  const n=+/Content-Length: (\\d+)/i.exec(b.slice(0,i))[1];if(b.length<i+4+n)return
+  const m=JSON.parse(b.slice(i+4,i+4+n));b=b.slice(i+4+n)
+  if(m.method==='initialize')on=m.params.initializationOptions?.closingLabels===true
+  if(m.id!=null)tx({id:m.id,result:{capabilities:{}}})
+  const text=m.params?.contentChanges?.[0].text??m.params?.textDocument?.text
+  if(on&&text&&text!=='wait')tx({method:'dart/textDocument/publishClosingLabels',params:{uri:m.params.textDocument.uri,labels:[{label:text,range:{start:{line:0,character:0},end:{line:1,character:1}}}]}})
+}})
+`
+  )
+  chmodSync(dart, 0o755)
+  const lang = new LanguageWorkspace(root, dart, () => {})
+  const uri = pathToFileURL(join(root, 'a.dart')).href
+  // A request goes through the same pipe, so its answer means earlier messages were handled.
+  const label = async () => {
+    await lang.symbols(uri)
+    return lang.closingLabels.get(uri)?.[0].label
+  }
+  try {
+    await lang.sync(uri, 'one', 'Column', 1)
+    assert.equal(await label(), 'Column')
+    await lang.sync(uri, 'one', 'wait', 2)
+    assert.equal(await label(), undefined)
+    await lang.sync(uri, 'one', 'Row', 3)
+    assert.equal(await label(), 'Row')
+    lang.close(uri, 'one')
+    assert.equal(lang.closingLabels.has(uri), false)
+  } finally {
+    lang.stop()
     rmSync(root, { recursive: true, force: true })
   }
 })

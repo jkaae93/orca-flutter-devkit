@@ -33,6 +33,7 @@ import {
   selectNextOccurrence,
   selectSelectionMatches,
   setDiagnostics,
+  type Text,
   type ViewUpdate
 } from './vendor/codemirror.js'
 import { dartHighlighting } from './dart-highlight'
@@ -44,6 +45,8 @@ export type SurfaceDiagnostic = {
   severity: 'error' | 'warning' | 'info' | 'hint'
   message: string
 }
+/** Names the bracket that ends at `character`; both count from 0. */
+export type ClosingLabel = { line: number; character: number; label: string }
 export type CommentMark = { line: number; title: string; open: () => void }
 type Events = {
   /** `typed` is false for edits made by a command, such as an applied fix. */
@@ -100,6 +103,34 @@ function markField() {
   })
   return { set, field }
 }
+
+type Closing = { at: number; label: string }[]
+const setClosing = StateEffect.define<Closing>()
+/** Draws labels after the line with CSS, so they are never part of the text, selection or cursor. */
+function drawClosing(doc: Text, all: Closing) {
+  const labels = all.filter(({ at }) => at <= doc.length && /[)\]]/.test(doc.sliceString(at - 1, at)))
+  const lines = new Map<number, string[]>()
+  for (const { at, label } of labels) {
+    const from = doc.lineAt(at).from
+    lines.set(from, [...(lines.get(from) ?? []), label])
+  }
+  const marks = [...lines].map(([from, names]) =>
+    Decoration.line({ attributes: { 'data-closing': names.join(', ') } }).range(from)
+  )
+  return { labels, marks: Decoration.set(marks, true) }
+}
+const closingLabels = StateField.define<ReturnType<typeof drawClosing>>({
+  create: () => ({ labels: [], marks: Decoration.none }),
+  update(value, tr) {
+    let labels: Closing | undefined
+    // Follow edits until the analyzer answers for the new text.
+    if (tr.docChanged)
+      labels = value.labels.map((l) => ({ ...l, at: tr.changes.mapPos(l.at, -1) }))
+    for (const effect of tr.effects) if (effect.is(setClosing)) labels = effect.value
+    return labels ? drawClosing(tr.state.doc, labels) : value
+  },
+  provide: (field) => EditorView.decorations.from(field, (value) => value.marks)
+})
 
 /** The code editor behind the language tools and the review UI. Offsets are UTF-16, lines end in \n. */
 export class CodeSurface {
@@ -194,6 +225,7 @@ export class CodeSurface {
           }),
           lineNumbers({ domEventHandlers: lineClick }),
           links,
+          closingLabels,
           highlightSpecialChars(),
           history(),
           drawSelection(),
@@ -371,6 +403,14 @@ export class CodeSurface {
         }))
       )
     )
+  }
+  setClosingLabels(items: ClosingLabel[]) {
+    const doc = this.view.state.doc
+    const labels = items
+      .filter((item) => item.line < doc.lines)
+      .map((item) => ({ at: doc.line(item.line + 1).from + item.character, label: item.label }))
+      .sort((a, b) => a.at - b.at)
+    this.view.dispatch({ effects: setClosing.of(labels) })
   }
   private lineStart(line: number) {
     return this.view.state.doc.line(line).from

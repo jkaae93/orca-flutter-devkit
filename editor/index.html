@@ -75,6 +75,12 @@
         padding: 0 16px 0 6px;
       }
 
+      #code .cm-line[data-closing]::after {
+        content: ' // ' attr(data-closing);
+        color: var(--orca-muted-foreground, var(--muted-foreground));
+        pointer-events: none;
+      }
+
       #code .cm-cursor {
         border-left-color: var(--orca-foreground, var(--foreground));
       }

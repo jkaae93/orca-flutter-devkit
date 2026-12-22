@@ -47,7 +47,7 @@ export const EditorState: {
 export interface Transaction {
   state: EditorState
   docChanged: boolean
-  changes: unknown
+  changes: { mapPos(pos: number, assoc?: number): number }
   effects: readonly StateEffect<unknown>[]
   annotation<T>(type: AnnotationType<T>): T | undefined
   isUserEvent(event: string): boolean
@@ -131,7 +131,10 @@ export class EditorView {
   static lineWrapping: Extension
   static updateListener: { of(listener: (update: ViewUpdate) => void): Extension }
   static clickAddsSelectionRange: { of(test: (event: MouseEvent) => boolean): Extension }
-  static decorations: { from(field: StateField<RangeSet<unknown>>): Extension }
+  static decorations: {
+    from(field: StateField<RangeSet<unknown>>): Extension
+    from<T>(field: StateField<T>, get: (value: T) => RangeSet<unknown>): Extension
+  }
   static domEventHandlers(
     handlers: Record<string, (event: any, view: EditorView) => boolean | void>
   ): Extension
@@ -141,6 +144,9 @@ export const Decoration: {
   none: RangeSet<unknown>
   mark(spec: { class?: string; attributes?: Record<string, string> }): {
     range(from: number, to: number): unknown
+  }
+  line(spec: { class?: string; attributes?: Record<string, string> }): {
+    range(from: number): unknown
   }
   set(ranges: readonly unknown[], sort?: boolean): RangeSet<unknown>
 }

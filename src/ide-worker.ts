@@ -737,6 +737,11 @@ export function registerIde(
         return {
           version: lang.docs.get(uri)?.version,
           items: lang.diagnostics.get(uri) ?? [],
+          // null until the analyzer has seen this version; an empty list means there are none.
+          closing:
+            lang.closingLabels
+              .get(uri)
+              ?.map((l) => ({ ...l.range.end, label: l.label })) ?? null,
           breaks: w.breaks.get(path)?.map((bp) => bp.line) ?? [],
           verified: selected(q.workspaceId)?.verified.get(path) ?? []
         }

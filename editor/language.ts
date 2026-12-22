@@ -490,6 +490,7 @@ export function languageEditor(editor: CodeSurface) {
               verified: !!d.verified?.includes(line)
             }))
           )
+          if (d.closing) editor.setClosingLabels(d.closing)
           diagnostics = d.items
           issues.replaceChildren()
           for (const item of diagnostics.slice(0, 80))
