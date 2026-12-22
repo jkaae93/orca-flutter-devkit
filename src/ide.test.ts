@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { previewRename, applyRename } from './ide-workspace-edit'
+import { pathFilter, previewReplace } from './replace'
 import { testDeclarations, coverageReport, relatedTests } from './ide-discovery'
 import { redact } from './redact'
 import { inlineRequest, inlineText } from './inline'
@@ -10,6 +11,8 @@ import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
 import { test, assert, mockHost, mountWorker } from 'orca/testing'
 import {
+  statSync,
+  symlinkSync,
   mkdtempSync,
   writeFileSync,
   mkdirSync,
@@ -805,5 +808,133 @@ test('opens package addresses from the Inspector through the package configurati
     assert.equal(packageFile(join(root, 'app'), 'package:none/b.dart'), 'package:none/b.dart')
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('previews a project-wide replacement and applies only the chosen files, with an undo', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-replace-')))
+  const write = (name: string, text: string | Buffer) => {
+    mkdirSync(dirname(join(root, name)), { recursive: true })
+    writeFileSync(join(root, name), text)
+  }
+  const read = (name: string) => readFileSync(join(root, name), 'utf8')
+  const originals: Record<string, string> = {
+    'lib/a.dart': 'final old = 1;\r\nfinal older = old;\r\n',
+    'lib/한글 이름.dart': "// 이전 이름\nfinal t = '$old';",
+    'lib/a.g.dart': 'old',
+    'tool/run.sh': 'echo old\n',
+    'build/out.txt': 'old',
+    'notes.md': 'Old\n'
+  }
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    write('.gitignore', 'build/\n')
+    for (const [name, text] of Object.entries(originals)) write(name, text)
+    chmodSync(join(root, 'tool/run.sh'), 0o755)
+    write('bin.dat', Buffer.from([0x6f, 0x6c, 0x64, 0]))
+    write('latin.txt', Buffer.from([0x6f, 0x6c, 0x64, 0xe9]))
+    write('big.txt', 'old'.repeat(400000))
+    symlinkSync(join(root, 'notes.md'), join(root, 'link.md'))
+    const never = () => false
+    const found = await previewReplace(root, { find: 'old', replace: '$&new' }, never)
+    assert.deepEqual(
+      found.files.map((f) => [f.path, f.count, f.generated]),
+      [
+        ['lib/a.dart', 3, false],
+        ['lib/a.g.dart', 1, true],
+        ['lib/한글 이름.dart', 1, false],
+        ['tool/run.sh', 1, false]
+      ]
+    )
+    assert.deepEqual(found.large, ['big.txt'])
+    // Without the pattern option nothing in the replacement is special.
+    assert.deepEqual(found.files[0].places[1], {
+      line: 2,
+      before: 'final older = old;\r',
+      after: 'final $&newer = $&new;\r'
+    })
+    assert.deepEqual([found.files[0].places.length, found.files[0].more], [2, 0])
+    const joined = await previewReplace(root, { find: '1;\\r\\n', replace: '2; ', regex: true, paths: 'lib/a.dart' }, never)
+    assert.deepEqual(joined.files[0].places, [
+      { line: 1, before: 'final old = 1;\r\nfinal older = old;\r', after: 'final old = 2; final older = old;\r' }
+    ])
+
+    const whole = await previewReplace(root, { find: 'old', replace: 'x', word: true, ignoreCase: true, paths: 'lib/, *.md, !*.g.dart' }, never)
+    // `$old` is one Dart name, so it is not the whole word `old`.
+    assert.deepEqual(whole.files.map((f) => [f.path, f.count]), [['lib/a.dart', 2], ['notes.md', 1]])
+    const korean = await previewReplace(root, { find: '이전', replace: '새', word: true }, never)
+    assert.equal(korean.total, 1)
+
+    const pattern = await previewReplace(root, { find: 'final (\\w+) = (?<v>.+?);', replace: 'var $1 = $<v>;\\n$$', regex: true, paths: 'lib/a.dart' }, never)
+    assert.equal(pattern.snapshots[0].after, 'var old = 1;\n$\r\nvar older = old;\n$\r\n')
+    await assert.rejects(previewReplace(root, { find: '(', replace: '', regex: true }, never), /Invalid pattern/)
+    await assert.rejects(previewReplace(root, { find: '', replace: '' }, never), /Enter text/)
+    write('slow.txt', 'a'.repeat(40) + '!')
+    await assert.rejects(
+      previewReplace(root, { find: '(a+)+$', replace: '', regex: true, paths: 'slow.txt' }, never),
+      /too long/
+    )
+    await assert.rejects(previewReplace(root, { find: 'o', replace: 'O', regex: false, paths: 'many.txt' }, never).then(async () => {
+      write('many.txt', 'o'.repeat(5001))
+      return previewReplace(root, { find: 'o', replace: 'O', paths: 'many.txt' }, never)
+    }), /More than 5000/)
+
+    const unsaved = await previewReplace(root, { find: 'old', replace: 'new', paths: 'lib/' }, (uri) => uri.endsWith('/a.dart'))
+    assert.deepEqual(unsaved.unsaved, ['lib/a.dart'])
+
+    applyRename(root, found.snapshots, () => undefined)
+    assert.equal(read('lib/a.dart'), 'final $&new = 1;\r\nfinal $&newer = $&new;\r\n')
+    assert.equal(read('lib/한글 이름.dart'), "// 이전 이름\nfinal t = '$$&new';")
+    assert.equal(statSync(join(root, 'tool/run.sh')).mode & 0o777, 0o755)
+    applyRename(root, found.snapshots.map((s) => ({ ...s, before: s.after, after: s.before })), () => undefined)
+    for (const [name, text] of Object.entries(originals)) assert.equal(read(name), text)
+
+    // Removing everything keeps an empty file.
+    const empty = await previewReplace(root, { find: 'old', replace: '', paths: 'lib/a.g.dart' }, never)
+    applyRename(root, empty.snapshots, () => undefined)
+    assert.equal(read('lib/a.g.dart'), '')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  const only = pathFilter('src/*.ts, !src/x?.ts')
+  assert.deepEqual(['src/a.ts', 'src/b/a.ts', 'src/x1.ts', 'a.ts'].map(only), [true, false, false, false])
+})
+
+test('replaces in the project through the worker and refuses an old preview', async () => {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), 'orca-replace-worker-')))
+  writeFileSync(join(path, 'a.dart'), 'old')
+  writeFileSync(join(path, 'b.dart'), 'old')
+  const workspace = { id: 'w', path, name: 'w', kind: 'worktree' as const, hostId: 'local', branch: 'w' }
+  let service!: ReturnType<typeof registerIde>
+  const worker = await mountWorker(
+    {
+      default: (orca) => {
+        service = registerIde(orca, () => {})
+      },
+      deactivate: () => service.dispose()
+    },
+    { host: mockHost({ results: { 'workspace.list': { workspaces: [workspace], truncated: false } } }) }
+  )
+  const ask = (action: string, extra: object) =>
+    worker.request('ide.request', { workspaceId: 'w', root: path, action, ...extra }) as Promise<any>
+  const text = (name: string) => readFileSync(join(path, name), 'utf8')
+  try {
+    const first = await ask('previewReplace', { find: 'old', replace: 'one' })
+    assert.equal(first.snapshots, undefined)
+    const second = await ask('previewReplace', { find: 'old', replace: 'two' })
+    await assert.rejects(ask('applyReplace', { id: first.id, files: ['a.dart'] }), /Preview again/)
+    await assert.rejects(ask('applyReplace', { id: second.id, files: ['../x'] }), /Select a file/)
+    const done = await ask('applyReplace', { id: second.id, files: ['a.dart'] })
+    assert.deepEqual([done.files, text('a.dart'), text('b.dart')], [['a.dart'], 'two', 'old'])
+    await assert.rejects(ask('applyReplace', { id: second.id, files: ['b.dart'] }), /Preview again/)
+    await ask('applyReplace', { id: done.id, files: done.files })
+    assert.equal(text('a.dart'), 'old')
+    const third = await ask('previewReplace', { find: 'old', replace: 'three' })
+    writeFileSync(join(path, 'b.dart'), 'edited')
+    await assert.rejects(ask('applyReplace', { id: third.id, files: ['a.dart', 'b.dart'] }), /changed/)
+    assert.equal(text('a.dart'), 'old')
+  } finally {
+    await worker.deactivate()
+    rmSync(path, { recursive: true, force: true })
   }
 })

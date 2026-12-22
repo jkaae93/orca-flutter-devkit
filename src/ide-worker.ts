@@ -1,6 +1,7 @@
 import { spawnCli } from './flutter-cli'
 import { randomUUID } from 'node:crypto'
-import { previewRename, applyRename } from './ide-workspace-edit'
+import { previewRename, applyRename, type Snapshot } from './ide-workspace-edit'
+import { previewReplace } from './replace'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readdir, mkdir, mkdtemp, rename, rm, rmdir } from 'node:fs/promises'
@@ -106,6 +107,8 @@ type Space = {
   runs: Map<string, AppRun>
   tests: Map<string, TestRun>
   work?: WorkChecks
+  /** The last project-wide replacement that was previewed, or that would undo the last one. */
+  replacement?: { id: string; snapshots: Snapshot[] }
   selectedId: string
   reloadId: string
   breaksReady?: boolean
@@ -698,6 +701,31 @@ export function registerIde(
         applyRename(w.root, preview.files, buffer)
         previews.delete(owner)
         return true
+      }
+      case 'previewReplace': {
+        w.replacement = undefined
+        const { snapshots, ...found } = await previewReplace(
+          w.root,
+          q,
+          (uri, text) =>
+            [...w.languages.values()].some((lang) => {
+              const doc = lang.docs.get(uri)
+              return !!doc && doc.text !== text
+            })
+        )
+        const id = randomUUID()
+        w.replacement = { id, snapshots }
+        return { id, ...found }
+      }
+      case 'applyReplace': {
+        const planned = w.replacement
+        if (!planned || planned.id !== q.id || !Array.isArray(q.files)) throw Error('Preview again')
+        const files = planned.snapshots.filter((s) => q.files.includes(s.path))
+        if (!files.length) throw Error('Select a file')
+        applyRename(w.root, files, buffer)
+        const id = randomUUID()
+        w.replacement = { id, snapshots: files.map((s) => ({ ...s, before: s.after, after: s.before })) }
+        return { id, files: files.map((s) => s.path) }
       }
       case 'directory':
         return directoryPage(w, q.workspaceId, q.directory || '', q.offset, Math.max(100, Number(q.limit) || 100))

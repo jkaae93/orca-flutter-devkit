@@ -12,7 +12,7 @@ type Changes = {
     edits?: Edit[]
   }[]
 }
-type Snapshot = { uri: string; path: string; before: string; after: string }
+export type Snapshot = { uri: string; path: string; before: string; after: string }
 function index(text: string, p: Pos) {
   const lines = text.split('\n')
   if (

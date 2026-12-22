@@ -161,3 +161,10 @@ option:checked { background: var(--orca-accent, var(--accent)); color: var(--orc
 }
 #code .test-mark[data-state='passed'] { color: light-dark(#1a7f37, #56d364); }
 #code .test-mark[data-state='failed'] { color: var(--orca-destructive, var(--destructive)); }
+#language-tools label { display: inline-flex; align-items: center; margin: 2px 6px 2px 2px; }
+#language-tools input[type='checkbox'] { width: auto; margin: 0 4px 0 0; }
+#language-tools small { display: block; color: var(--orca-muted-foreground, var(--muted-foreground)); }
+.replace-file > summary { overflow-wrap: anywhere; }
+.replace-file pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--code-font); }
+.replace-before { color: var(--orca-destructive, var(--destructive)); }
+.replace-after { color: light-dark(#1a7f37, #7ee787); }

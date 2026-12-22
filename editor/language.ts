@@ -9,6 +9,7 @@ import {
 } from './ide-client'
 import type { CodeSurface, SurfaceDiagnostic } from './surface'
 import { placeholderName } from './surface-commands'
+import { replaceInProject } from './replace-ui'
 
 export function languageEditor(
   editor: CodeSurface,
@@ -190,6 +191,36 @@ export function languageEditor(
       return find()
     editor.replace(editor.selectionStart, editor.selectionEnd, replacement.value)
     find()
+  })
+  const scope = el('input', actions)
+  scope.placeholder = korean ? '대상 경로 (예: lib/**, !*.g.dart)' : 'Paths (e.g. lib/**, !*.g.dart)'
+  scope.setAttribute('aria-label', korean ? '프로젝트 전체 바꾸기 대상 경로' : 'Paths for project replace')
+  const option = (text: string) => {
+    const row = el('label', actions),
+      box = document.createElement('input')
+    box.type = 'checkbox'
+    row.append(box, ' ' + text)
+    return box
+  }
+  const ignoreCase = option(korean ? '대소문자 무시' : 'Ignore case'),
+    word = option(korean ? '단어 단위' : 'Whole word'),
+    regex = option(korean ? '정규식' : 'Regex')
+  replaceInProject({
+    add,
+    results,
+    status,
+    error,
+    request,
+    query: () => ({
+      find: search.value,
+      replace: replacement.value,
+      paths: scope.value,
+      ignoreCase: ignoreCase.checked,
+      word: word.checked,
+      regex: regex.checked
+    }),
+    // The worker compares this document with the saved file, so it has to know the latest text.
+    ready: () => sync()
   })
   search.onkeydown = (e) => {
     if (e.key === 'Enter') {
