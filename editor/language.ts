@@ -10,7 +10,10 @@ import {
 import type { CodeSurface, SurfaceDiagnostic } from './surface'
 import { placeholderName } from './surface-commands'
 
-export function languageEditor(editor: CodeSurface) {
+export function languageEditor(
+  editor: CodeSurface,
+  notify: (message: string) => void = () => {}
+) {
   const request = client(),
     bar = document.getElementById('language-tools') as HTMLDetailsElement
   const summary = bar.querySelector('summary')!
@@ -559,6 +562,87 @@ export function languageEditor(editor: CodeSurface) {
     if (uri) void toggleBreakpoint(line).catch(error)
   }
 
+  type FileTest = { name: string; line: number; end: number; state: string; error: string }
+  let tests: { folder: string; file: string; saved: boolean; tests: FileTest[] } | null = null
+  let testsFor = ''
+  const testStates: Record<string, string> = {
+    running: '실행 중',
+    passed: '통과',
+    failed: '실패',
+    skipped: '건너뜀',
+    cancelled: '취소됨'
+  }
+  async function showTests(stamp: string | null) {
+    const key = version + '/' + stamp
+    if (stamp === null || testsFor === key) return
+    const v = version
+    const found = await request('fileTests')
+    if (v !== version || editor.value !== last) return
+    testsFor = found.tests.length ? key : ''
+    tests = found
+    editor.setTests(
+      (found.tests as FileTest[]).map((test) => ({
+        line: test.line,
+        state: test.state,
+        title: [
+          (korean ? '테스트 실행: ' : 'Run test: ') + test.name,
+          korean ? (testStates[test.state] ?? '') : test.state,
+          test.error.slice(0, 600)
+        ]
+          .filter(Boolean)
+          .join('\n')
+      }))
+    )
+  }
+  editor.onTestClick = (line) => {
+    const test = tests?.tests.find((row) => row.line === line)
+    if (!tests || !test) return
+    void request('fileTests')
+      .then(async (now) => {
+        await request('test', { folder: tests!.folder, file: tests!.file, name: test.name })
+        notify(
+          now.saved
+            ? (korean ? '테스트 실행: ' : 'Running ') + test.name
+            : korean
+              ? '저장하지 않은 변경은 이 테스트 실행에 반영되지 않습니다'
+              : 'This run does not include unsaved changes'
+        )
+      })
+      .catch(error)
+  }
+  /** What is wrong on the cursor's line, for asking about it: a failed test or analysis issues. */
+  function problem() {
+    const at = editor.selectionStart,
+      line = position(editor.value, at).line
+    const test = tests?.tests.find(
+      (row) => row.state === 'failed' && row.line <= line + 1 && row.end >= line + 1
+    )
+    const issues = diagnostics.filter((d) => d.range.start.line <= line && d.range.end.line >= line)
+    if (issues.length)
+      return {
+        ...editor.blockAround(offset(editor.value, issues[0].range.start)),
+        text: issues.map((d) => `L${d.range.start.line + 1} ${d.message}`).join('\n')
+      }
+    if (!test) return null
+    return {
+      from: offset(editor.value, { line: test.line - 1, character: 0 }),
+      to: offset(editor.value, { line: test.end, character: 0 }),
+      text: test.name + '\n' + test.error
+    }
+  }
+  /** Resolves when the analyzer has answered for the current text. */
+  async function analyzed() {
+    const text = editor.value
+    let calm = 0
+    for (let i = 0; i < 80 && calm < 2; i++) {
+      if (editor.value !== text) throw Error(korean ? '코드가 변경되었습니다' : 'Document changed')
+      await sync()
+      const d = await request('diagnostics')
+      calm = d.closing && d.version === version ? calm + 1 : 0
+      if (calm < 2) await new Promise((done) => setTimeout(done, 300))
+    }
+    if (calm < 2) throw Error(korean ? '분석 시간이 초과되었습니다' : 'Analysis timed out')
+  }
   let foldsFor = 0
   async function folds() {
     const v = version
@@ -603,6 +687,7 @@ export function languageEditor(editor: CodeSurface) {
           decorate()
         }
         await folds()
+        await showTests(d.tests)
       }
     } catch (e) {
       error(e)
@@ -636,6 +721,15 @@ export function languageEditor(editor: CodeSurface) {
     codeActions,
     debug: (op: string): Promise<string> => request('debug', { op }),
     navigate,
+    problem,
+    analyzed,
+    errors: (): Promise<{ file: string; line: number; message: string }[]> => request('errors'),
+    verify: async (): Promise<{ saved: boolean; id: string | null; files: string[] }> => {
+      await sync()
+      return request('verify')
+    },
+    testResult: (id: string): Promise<{ state: string; passed: number; failed: number; error: string }> =>
+      request('testResult', { id }),
     query,
     toggleBreakpoint
   }

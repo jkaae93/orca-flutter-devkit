@@ -1,7 +1,8 @@
 import { realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { previewRename, applyRename } from './ide-workspace-edit'
-import { testDeclarations, coverageReport } from './ide-discovery'
+import { testDeclarations, coverageReport, relatedTests } from './ide-discovery'
+import { redact } from './redact'
 import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
 import { test, assert, mockHost, mountWorker } from 'orca/testing'
@@ -14,7 +15,7 @@ import {
   rmSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { LanguageWorkspace } from './ide-language'
 import { registerIde } from './ide-worker'
 import { SdkPeer } from './sdk-peer'
@@ -551,3 +552,123 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('hides secrets but keeps ordinary error text', () => {
+  const text = 'lib/a.dart:12:3 Expected: <1> token: 5 tokens left'
+  assert.equal(redact('lib/a.dart:12:3 Expected: exactly one'), 'lib/a.dart:12:3 Expected: exactly one')
+  assert.ok(!redact(text).includes('token: 5'))
+  const hidden = redact(
+    [
+      '--dart-define=API_URL=https://internal.example',
+      'Authorization: Bearer abcdefgh12345678',
+      '{"accessToken": "s3cret-value"}',
+      'mail kim@example.com',
+      'eyJhbGciOi.eyJzdWIiOi.sig-part'
+    ].join('\n')
+  )
+  for (const secret of ['internal.example', 'abcdefgh', 's3cret', 'kim@', 'eyJ'])
+    assert.ok(!hidden.includes(secret), secret + '\n' + hidden)
+  assert.ok(hidden.includes('--dart-define=API_URL='))
+})
+
+test('finds related tests, and runs them only for saved code', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-verify-')))
+  const path = join(root, 'app')
+  const write = (file: string, text: string) => {
+    mkdirSync(dirname(join(path, file)), { recursive: true })
+    writeFileSync(join(path, file), text)
+  }
+  write('pubspec.yaml', 'name: app\n')
+  write('lib/src/a.dart', 'final a = 1;')
+  write('lib/b.dart', 'final b = 1;')
+  write('test/src/a_test.dart', '')
+  write('test/uses_test.dart', "import 'package:app/src/a.dart';")
+  write('test/relative_test.dart', "import '../lib/src/a.dart';")
+  write('test/other_test.dart', "import 'package:app/c.dart';")
+  write('integration_test/app_test.dart', "import 'package:app/src/a.dart';")
+  const files = ['test/relative_test.dart', 'test/src/a_test.dart', 'test/uses_test.dart']
+  assert.deepEqual(await relatedTests(path, join(path, 'lib/src/a.dart')), files)
+  assert.deepEqual(await relatedTests(path, join(path, 'lib/b.dart')), [])
+  assert.deepEqual(await relatedTests(path, join(path, 'test/uses_test.dart')), ['test/uses_test.dart'])
+  writeFileSync(join(root, 'dart'), languageServer(`[{name:'test("adds")',range:{start:{line:2},end:{line:4}}}]`))
+  // Fails the one test of every file it was given.
+  writeFileSync(
+    join(root, 'flutter'),
+    `#!/usr/bin/env node
+const out=m=>console.log(JSON.stringify(m));let id=0
+for(const path of process.argv.filter(a=>a.endsWith('_test.dart'))){id++
+  out({type:'suite',suite:{id,path}});out({type:'testStart',test:{id,name:'adds',suiteID:id,line:3}})
+  out({type:'error',testID:id,error:'Expected: 2',stackTrace:''});out({type:'testDone',testID:id,result:'failure'})}
+process.exit(1)
+`
+  )
+  for (const file of ['dart', 'flutter']) chmodSync(join(root, file), 0o755)
+  const { ask, stop } = await editorWorker(path, { dartPath: join(root, 'dart'), flutterPath: join(root, 'flutter') })
+  try {
+    await ask('bind', { file: 'lib/src/a.dart', text: 'final a = 2;', version: 1 })
+    assert.deepEqual(await ask('verify'), { saved: false })
+    write('lib/src/a.dart', 'final a = 2;')
+    const started = await ask('verify')
+    assert.deepEqual(started.files, files)
+    let result: any
+    await until(async () => (result = await ask('testResult', { id: started.id })).state !== 'running')
+    assert.deepEqual([result.state, result.passed, result.failed], ['failed', 0, 3])
+    assert.match(result.error, /adds\nExpected: 2/)
+
+    // The same result shows beside the test in its own file.
+    await ask('bind', { file: 'test/uses_test.dart', text: 'unsaved', version: 2 })
+    const own = await ask('fileTests')
+    assert.equal(own.saved, false)
+    assert.deepEqual([own.tests[0].name, own.tests[0].line, own.tests[0].state], ['adds', 3, 'failed'])
+  } finally {
+    await stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+/** A language server that answers `initialize`, and every document symbol request with `symbols`. */
+function languageServer(symbols = '[]') {
+  return `#!/usr/bin/env node
+let b=Buffer.alloc(0)
+process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
+  const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return
+  const n=+/Content-Length: (\\d+)/i.exec(b.slice(0,i))[1];if(b.length<i+4+n)return
+  const m=JSON.parse(b.slice(i+4,i+4+n));b=b.slice(i+4+n)
+  if(m.id!=null){const s=JSON.stringify({jsonrpc:'2.0',id:m.id,result:m.method.endsWith('documentSymbol')?${symbols}:{capabilities:{}}})
+    process.stdout.write('Content-Length: '+Buffer.byteLength(s)+'\\r\\n\\r\\n'+s)}
+}})
+`
+}
+/** Mounts the IDE worker with every request coming from one editor frame. */
+async function editorWorker(path: string, settings: Record<string, string>) {
+  const workspace = { id: 'w', path, name: 'w', kind: 'worktree' as const, hostId: 'local', branch: 'w' }
+  const host = mockHost({
+    settings,
+    results: { 'workspace.list': { workspaces: [workspace], truncated: false } }
+  })
+  let service!: ReturnType<typeof registerIde>
+  const worker = await mountWorker(
+    {
+      default: (orca) => {
+        const handle = ((name: string, fn: (input: unknown, ctx: any) => unknown) =>
+          orca.panels.handle(name as never, ((input: unknown, ctx: any) =>
+            fn(input, { ...ctx, panel: { ...ctx.panel, id: 'frame', surface: 'editor' } })) as never)) as never
+        service = registerIde(
+          { ...orca, panels: { post: orca.panels.post.bind(orca.panels), handle } } as typeof orca,
+          () => {}
+        )
+      },
+      deactivate: () => service.dispose()
+    },
+    { host }
+  )
+  return {
+    ask: (action: string, extra: object = {}) =>
+      worker.request(
+        'ide.request',
+        { workspaceId: 'w', root: path, action, ...extra },
+        { panel: 'dart-navigator' }
+      ) as Promise<any>,
+    stop: () => worker.deactivate()
+  }
+}

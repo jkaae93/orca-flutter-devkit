@@ -4,7 +4,7 @@ import { previewRename, applyRename } from './ide-workspace-edit'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readdir, mkdir, mkdtemp, rename, rm, rmdir } from 'node:fs/promises'
-import { dartFiles, testDeclarations } from './ide-discovery'
+import { dartFiles, relatedTests, testDeclarations } from './ide-discovery'
 const execute = promisify(execFile)
 import type { OrcaWorkerApi } from 'orca/worker'
 import { watch, type FSWatcher, existsSync, realpathSync, statSync, readFileSync } from 'node:fs'
@@ -531,6 +531,26 @@ export function registerIde(
     if (p.autoReload) w.reloadId = run.id
     return run.id
   }
+  function packageOf(w: Space, file: string) {
+    let dir = dirname(file)
+    while (dir !== w.root && !existsSync(join(dir, 'pubspec.yaml'))) dir = dirname(dir)
+    return dir
+  }
+  async function flutterFor(w: Space, cwd: string, sdk?: string) {
+    return profileSdk(
+      w.root,
+      cwd,
+      { sdk },
+      'flutter',
+      String((await orca.settings.get()).flutterPath || 'flutter')
+    )
+  }
+  const casesIn = (w: Space, file: string) =>
+    [...w.tests.values()].flatMap((run) =>
+      [...run.cases.values()]
+        .filter((c) => c.file && resolve(run.cwd, c.file) === file)
+        .map((c) => ({ run, c }))
+    )
   function attachWhenReady(w: Space, id: string, run: AppRun) {
     if (!run.autoDebug || !run.vm || run.debug.state !== 'off') return
     run.autoDebug = false
@@ -864,6 +884,13 @@ export function registerIde(
               .get(uri)
               ?.map((l) => ({ ...l.range.end, label: l.label })) ?? null,
           breaks: w.breaks.get(path)?.map((bp) => bp.line) ?? [],
+          // Changes whenever a test of this file starts or ends.
+          tests: path.endsWith('_test.dart')
+            ? [...w.tests.values()].map((t) => t.state).join() +
+              casesIn(w, path)
+                .map((row) => row.c.state)
+                .join()
+            : null,
           paused:
             run?.debug.at && inside(w.root, run.debug.at.path) === path ? run.debug.at.line : null,
           verified: run?.verified.get(path) ?? []
@@ -921,13 +948,8 @@ export function registerIde(
       }
       case 'currentTest': {
         const { uri, lang } = live(),
-          file = fileURLToPath(uri)
-        let dir = dirname(file)
-        while (
-          dir !== realpathSync(w.root) &&
-          !existsSync(join(dir, 'pubspec.yaml'))
-        )
-          dir = dirname(dir)
+          file = fileURLToPath(uri),
+          dir = packageOf(w, file)
         return {
           folder: relative(w.root, dir),
           file: relative(dir, file),
@@ -962,6 +984,84 @@ export function registerIde(
           { name: q.name, value: q.profile }
         ])
         return true
+      }
+      case 'fileTests': {
+        const { uri, lang } = live(),
+          file = fileURLToPath(uri),
+          dir = packageOf(w, file)
+        const declared = testDeclarations((await lang.symbols(uri)) ?? [])
+        const cases = casesIn(w, file)
+        const last = [...w.tests.values()].findLast(
+          (run) => run.file && resolve(run.cwd, run.file) === file
+        )
+        return {
+          folder: relative(w.root, dir),
+          file: relative(dir, file),
+          saved: (await readFile(file, 'utf8').catch(() => null)) === lang.docs.get(uri)?.text,
+          tests: declared.map((t) => {
+            const hit = cases.findLast((row) => row.c.name === t.name)
+            // A file that does not compile, or has not reached this test yet, has no case for it.
+            const pending =
+              last && last !== hit?.run && (!last.name || last.name === t.name) ? last : undefined
+            const state = pending
+              ? pending.state === 'running' || pending.state === 'failed'
+                ? pending.state
+                : (hit?.c.state ?? '')
+              : hit
+                ? hit.c.state === 'running' && hit.run.state !== 'running'
+                  ? hit.run.state
+                  : hit.c.state
+                : ''
+            const error =
+              pending?.state === 'failed'
+                ? [...pending.cases.values()].find((c) => c.error)?.error || pending.output
+                : (hit?.c.error ?? '')
+            return { ...t, state, error: error.trim().slice(0, 4000) }
+          })
+        }
+      }
+      case 'errors':
+        return [...w.languages.values()]
+          .flatMap((lang) => lang.issues())
+          .filter((i) => i.severity === 'error')
+          .slice(0, 200)
+          .map(({ file, line, message }) => ({ file, line, message }))
+      case 'verify': {
+        const { uri, lang } = live(),
+          file = fileURLToPath(uri)
+        // Tests read the disk, so they say nothing about unsaved code.
+        if ((await readFile(file, 'utf8').catch(() => null)) !== lang.docs.get(uri)?.text)
+          return { saved: false }
+        const dir = packageOf(w, file)
+        const files = await relatedTests(dir, file)
+        if (!files.length) return { saved: true, id: null, files }
+        const run = new TestRun(
+          dir,
+          await flutterFor(w, dir),
+          files.length === 1 ? join(dir, files[0]) : '',
+          '',
+          false,
+          files.map((f) => join(dir, f))
+        )
+        w.tests.set(run.id, run)
+        return { saved: true, id: run.id, files }
+      }
+      case 'testResult': {
+        const run = w.tests.get(q.id)
+        if (!run) throw Error('Test unavailable')
+        const all = [...run.cases.values()],
+          count = (state: string) => all.filter((c) => c.state === state).length
+        const failed = all.find((c) => c.state === 'failed')
+        return {
+          state: run.state,
+          passed: count('passed'),
+          failed: count('failed'),
+          error: failed
+            ? (failed.name + '\n' + failed.error.trim()).slice(0, 4000)
+            : run.state === 'failed'
+              ? run.output.trim().slice(-4000)
+              : ''
+        }
       }
       case 'launchConfigs':
         return launchConfigs(w.root)
@@ -1079,16 +1179,9 @@ export function registerIde(
         const file = q.file ? inside(cwd, q.file) : ''
         if (file && !file.endsWith('_test.dart'))
           throw Error('Select a _test.dart file')
-        const p = await prefs(),
-          run = new TestRun(
+        const run = new TestRun(
             cwd,
-            profileSdk(
-              w.root,
-              cwd,
-              { sdk: q.sdk },
-              'flutter',
-              String(p.flutterPath || 'flutter')
-            ),
+            await flutterFor(w, cwd, q.sdk),
             file,
             q.name || '',
             q.coverage === true

@@ -1,5 +1,5 @@
-import { opendir } from 'node:fs/promises'
-import { join, relative } from 'node:path'
+import { opendir, readFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 
 export async function dartFiles(root: string, testsOnly = false) {
   const files: string[] = []
@@ -21,6 +21,30 @@ export async function dartFiles(root: string, testsOnly = false) {
   }
   await visit(root)
   return files.sort()
+}
+
+/** Tests of a package that import a file or are named after it, relative to the package. */
+export async function relatedTests(dir: string, file: string) {
+  const rel = relative(dir, file).split(sep).join('/')
+  if (rel.endsWith('_test.dart')) return rel.startsWith('integration_test/') ? [] : [rel]
+  const name = /^name:\s*['"]?([\w]+)/m.exec(await readFile(join(dir, 'pubspec.yaml'), 'utf8'))?.[1]
+  const lib = rel.startsWith('lib/') ? rel.slice(4) : ''
+  const uri = lib && `package:${name}/${lib}`
+  const twin = lib && 'test/' + lib.replace(/\.dart$/, '_test.dart')
+  const found: string[] = []
+  for (const test of await dartFiles(dir, true)) {
+    const path = test.split(sep).join('/')
+    // These need a device, so they are never started on their own.
+    if (path.startsWith('integration_test/')) continue
+    const text = await readFile(join(dir, test), 'utf8').catch(() => '')
+    const imports = [...text.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)].map((m) => m[1])
+    if (
+      path === twin ||
+      imports.some((i) => i === uri || (!i.includes(':') && resolve(dir, dirname(test), i) === file))
+    )
+      found.push(path)
+  }
+  return found.slice(0, 20)
 }
 
 type SymbolNode = {

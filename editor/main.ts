@@ -3,6 +3,7 @@ import { offset as textOffset } from './ide-client'
 import { DART_KEYWORDS } from './dart-highlight'
 import { CodeSurface } from './surface'
 import { reviewUI } from './review-ui'
+import { verifier } from './verify'
 import type {} from 'orca/frame'
 import type { CompleteResult, CompletionItem, ResolveDefinitionResult } from '../src/protocol'
 import { startDartDocumentSession } from './sync'
@@ -320,7 +321,7 @@ async function main(): Promise<void> {
     if (suggestMode === 'actions') {
       const action = codeActions[index]
       closeSuggest()
-      void action?.run().then(showToast, (e) => showToast(String(e), 'warn'))
+      void action?.run().then((done) => done && showToast(done), (e) => showToast(String(e), 'warn'))
       return
     }
     if (suggestMode === 'wrap') {
@@ -456,6 +457,23 @@ async function main(): Promise<void> {
         /* The wrappers below still work while the SDK starts. */
       }
       if (seq !== suggestSeq || value !== editor.value || selectionStart !== editor.selectionStart) return
+      const problem = language.problem()
+      if (problem) {
+        if (!codeActions.length)
+          codeActions = WRAP_ACTIONS.map((a) => ({
+            title: a.label,
+            kind: 'refactor',
+            run: async () => wrapWith(a)
+          }))
+        codeActions.push({
+          title: orca.locale?.startsWith('ko') ? 'AI에 수정 요청' : 'Ask AI to fix this',
+          kind: 'ai',
+          run: async () => {
+            review.fix(problem)
+            return ''
+          }
+        })
+      }
     }
     suggestMode = codeActions.length ? 'actions' : 'wrap'
     suggestItems = codeActions.length
@@ -516,8 +534,8 @@ async function main(): Promise<void> {
     editor.remeasure()
   })
 
-  const language = languageEditor(editor)
-  reviewUI(document.getElementById('review')!, editor)
+  const language = languageEditor(editor, showToast)
+  const review = reviewUI(document.getElementById('review')!, editor, verifier(editor, language))
 
   session.onReplace((next) => {
     editor.setValue(next)

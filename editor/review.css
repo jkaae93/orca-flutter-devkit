@@ -148,3 +148,16 @@ option:checked { background: var(--orca-accent, var(--accent)); color: var(--orc
 }
 .review-actions { margin-bottom: 8px; }
 .review details { margin-block: 4px; }
+
+.review-verification { display: grid; gap: 2px; justify-items: start; }
+.review-verification small { margin: 0; }
+#code .test-mark {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--orca-muted-foreground, var(--muted-foreground));
+  font: inherit;
+  cursor: pointer;
+}
+#code .test-mark[data-state='passed'] { color: light-dark(#1a7f37, #56d364); }
+#code .test-mark[data-state='failed'] { color: var(--orca-destructive, var(--destructive)); }

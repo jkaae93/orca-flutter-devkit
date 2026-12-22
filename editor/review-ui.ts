@@ -2,6 +2,8 @@ import type {} from 'orca/frame'
 import { locateSelection } from '../src/review-anchor'
 import type { Review } from '../src/review-types'
 import type { CodeSurface, CommentMark } from './surface'
+import { redact } from '../src/redact'
+import type { Verification, verifier } from './verify'
 
 type Scope = { workspaceId: string; root: string }
 type Batch = {
@@ -13,7 +15,8 @@ type Batch = {
 }
 export function reviewUI(
   host: HTMLElement,
-  editor?: CodeSurface
+  editor?: CodeSurface,
+  verify?: ReturnType<typeof verifier>
 ) {
   const ko = orca.locale?.startsWith('ko')
   const t = (en: string, kr: string) => (ko ? kr : en)
@@ -164,6 +167,9 @@ export function reviewUI(
   })
   const answerBox = make('pre', composer)
   const references = make('div', composer)
+  const verification = make('div', composer)
+  verification.className = 'review-verification'
+  verification.setAttribute('role', 'status')
   const recordActions = make('div',composer)
   recordActions.hidden = true
   const records = make('section',host)
@@ -405,6 +411,7 @@ export function reviewUI(
     actions.hidden = true
     question.readOnly = true
     recordActions.hidden = r.state === 'waiting'
+    showVerification()
     if (applySuggestion) applySuggestion.hidden = r.replacement === undefined
     answerBox.textContent =
       r.state === 'chat'
@@ -487,8 +494,39 @@ export function reviewUI(
             '코드가 변경되었습니다. 제안을 다시 요청하세요.'
           )
         )
-      editor.replace(c.start, c.start + c.text.length, replacement)
+      const id = current.id
+      const apply = () => {
+        if (editor.value !== before) throw Error(t('Document changed', '코드가 변경되었습니다'))
+        editor.replace(c.start, c.start + c.text.length, replacement)
+      }
+      if (!verify) return apply()
+      verifiedId = id
+      await verify(apply, (result) => {
+        verified = result
+        if (current?.id === id) showVerification()
+      })
     })
+  let verifiedId = ''
+  let verified: Verification | undefined
+  function showVerification() {
+    verification.replaceChildren()
+    if (!verified || current?.id !== verifiedId) return
+    if (verified.stale)
+      make(
+        'strong',
+        verification,
+        t('The code changed after this check', '이 결과를 확인한 뒤 코드가 바뀌었습니다')
+      )
+    make('small', verification, t('Analysis: ', '분석: ') + verified.analysis)
+    make('small', verification, t('Tests: ', '테스트: ') + verified.tests)
+    const { failure } = verified
+    if (failure && !verified.stale)
+      button(verification, t('Ask to fix this', '이 문제의 수정 요청'), () => {
+        const c = current?.code
+        if (!c || current?.replacement === undefined) return
+        fix({ from: c.start, to: c.start + current.replacement.length, text: failure })
+      })
+  }
   const openPin = new WeakMap<Review, () => void>()
   function markers() {
     if (!editor) return
@@ -526,6 +564,7 @@ export function reviewUI(
     answerBox.textContent = ''
     status.textContent = ''
     references.replaceChildren()
+    showVerification()
     recordActions.hidden = true
     question.value = ''
     logs.value = ''
@@ -561,6 +600,16 @@ export function reviewUI(
     }
     host.hidden = false
     question.focus()
+  }
+  /** Opens a question about broken code. Nothing is sent until the person presses a button. */
+  function fix(problem: { from: number; to: number; text: string }) {
+    if (!editor || sending) return
+    editor.setSelectionRange(problem.from, problem.to)
+    capture()
+    question.value = t('Fix this problem.', '이 문제를 수정해 주세요.')
+    logs.value = redact(problem.text)
+    attachments.open = true
+    attachmentCount()
   }
   if (editor) {
     const trigger = document.createElement('button')
@@ -719,4 +768,5 @@ export function reviewUI(
       void poll()
     })
     .catch(error)
+  return { fix }
 }

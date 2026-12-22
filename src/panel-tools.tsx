@@ -19,6 +19,7 @@ import {
 import { initialProfile } from './ide-profile'
 import type { Profile } from './ide-session'
 import type { LaunchConfig } from './launch-config'
+import { redact } from './redact'
 import type { Review } from './review-types'
 import type { FlutterState } from './protocol'
 
@@ -686,7 +687,7 @@ export function toolsContent(ko: boolean) {
             {code(r?.logs.join('\n') ?? '')}
             {btn(
               t('Attach output', '출력 첨부'),
-              () => patch({ evidence: r!.logs.join('\n') }),
+              () => patch({ evidence: redact(r!.logs.join('\n')) }),
               !r?.logs.length
             )}
             {btn(
@@ -1030,7 +1031,7 @@ export function toolsContent(ko: boolean) {
                 : null}
               {btn(t('Attach failure', '실패 내용 첨부'), () =>
                 patch({
-                  evidence: m.testDetail!.name + '\n' + m.testDetail!.error
+                  evidence: redact(m.testDetail!.name + '\n' + m.testDetail!.error)
                 })
               )}
             </Row>

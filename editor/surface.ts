@@ -55,6 +55,7 @@ export type SurfaceDiagnostic = {
 }
 /** Names the bracket that ends at `character`; both count from 0. */
 export type ClosingLabel = { line: number; character: number; label: string }
+export type TestMark = { line: number; state: string; title: string }
 export type CommentMark = { line: number; title: string; open: () => void }
 type Events = {
   /** `typed` is false for edits made by a command, such as an applied fix. */
@@ -96,6 +97,28 @@ class CommentMarker extends GutterMarker {
     button.title = this.mark.title
     button.className = 'comment-mark'
     button.onclick = this.mark.open
+    return button
+  }
+}
+class TestMarker extends GutterMarker {
+  constructor(readonly mark: TestMark) {
+    super()
+  }
+  eq(other: GutterMarker) {
+    return (
+      other instanceof TestMarker &&
+      other.mark.state === this.mark.state &&
+      other.mark.title === this.mark.title
+    )
+  }
+  toDOM() {
+    const button = document.createElement('button')
+    button.textContent = { running: '…', passed: '✓', failed: '✕' }[this.mark.state] ?? '▷'
+    button.title = this.mark.title
+    button.className = 'test-mark'
+    button.dataset.state = this.mark.state
+    // Keep the focus in the code.
+    button.onmousedown = (event) => event.preventDefault()
     return button
   }
 }
@@ -224,6 +247,8 @@ export class CodeSurface {
   hover?: (offset: number) => Promise<string>
   /** Double click on a line number; lines count from 1. */
   onLineDoubleClick?: (line: number) => void
+  /** Click on the mark of a test; lines count from 1. */
+  onTestClick?: (line: number) => void
   /** Cmd/Ctrl+click on code. */
   onNavigate?: (offset: number) => void
   private readonly listeners = new Map<string, ((event: any) => void)[]>()
@@ -231,6 +256,7 @@ export class CodeSurface {
   private readonly locked = new Compartment()
   private readonly breakpoints = markField()
   private readonly comments = markField()
+  private readonly tests = markField()
   private cached?: { doc: unknown; text: string }
 
   constructor(parent: HTMLElement, text: string, readOnly: boolean) {
@@ -307,6 +333,18 @@ export class CodeSurface {
             class: 'cm-comments',
             markers: (view: EditorView) => view.state.field(this.comments.field),
             domEventHandlers: lineClick
+          }),
+          this.tests.field,
+          gutter({
+            class: 'cm-tests',
+            markers: (view: EditorView) => view.state.field(this.tests.field),
+            domEventHandlers: {
+              click: (view: EditorView, line: { from: number }, event: Event) => {
+                if (!(event.target as HTMLElement).closest('.test-mark')) return false
+                this.onTestClick?.(view.state.doc.lineAt(line.from).number)
+                return true
+              }
+            }
           }),
           lineNumbers({ domEventHandlers: lineClick }),
           folding,
@@ -546,6 +584,35 @@ export class CodeSurface {
         )
       )
     })
+  }
+  setTests(marks: TestMark[]) {
+    this.view.dispatch({
+      effects: this.tests.set.of(
+        RangeSet.of(
+          marks
+            .filter((mark) => mark.line <= this.view.state.doc.lines)
+            .map((mark) => new TestMarker(mark).range(this.lineStart(mark.line))),
+          true
+        )
+      )
+    })
+  }
+  /** Whole lines of the innermost block around an offset, or its line when nothing folds there. */
+  blockAround(offset: number) {
+    const { doc } = this.view.state
+    const at = doc.lineAt(offset)
+    let from = at.from,
+      to = at.to,
+      start = -1
+    for (const span of this.view.state.field(foldable).values()) {
+      const first = doc.lineAt(span.from)
+      if (first.from <= offset && offset <= doc.lineAt(span.to).to && first.from > start) {
+        start = first.from
+        from = first.from
+        to = doc.lineAt(span.to).to
+      }
+    }
+    return { from, to }
   }
   setComments(marks: CommentMark[]) {
     this.view.dispatch({

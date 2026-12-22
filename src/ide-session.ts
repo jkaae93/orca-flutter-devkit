@@ -339,7 +339,8 @@ export class TestRun {
     bin: string,
     readonly file: string,
     readonly name: string,
-    coverage = false
+    coverage = false,
+    files: string[] = file ? [file] : []
   ) {
     const reportDir = coverage
       ? mkdtempSync(join(tmpdir(), 'orca-coverage-'))
@@ -353,7 +354,7 @@ export class TestRun {
         '--machine',
         ...(coverage ? ['--coverage', '--coverage-path', reportPath] : []),
         ...(name ? ['--name', pattern] : []),
-        ...(file ? [file] : [])
+        ...files
       ],
       { cwd }
     )
