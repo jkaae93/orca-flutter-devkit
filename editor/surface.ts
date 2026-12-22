@@ -419,8 +419,9 @@ export class CodeSurface {
             { key: 'Tab', run: tab, shift: indentLess },
             { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
             { key: 'Mod-Shift-l', run: selectSelectionMatches },
-            ...foldKeymap,
-            { key: 'Ctrl-Shift-[', mac: 'Cmd-Alt-[', run: foldAround },
+            // Orca takes the Mac default, Cmd+Option+[ and ], before the editor sees it.
+            ...foldKeymap.map((binding) => ({ ...binding, mac: undefined })),
+            { key: 'Ctrl-Shift-[', run: foldAround },
             ...closeBracketsKeymap,
             ...defaultKeymap,
             ...historyKeymap

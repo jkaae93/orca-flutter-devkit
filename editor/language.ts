@@ -201,19 +201,6 @@ export function languageEditor(
     if (
       !e.isComposing &&
       (e.metaKey || e.ctrlKey) &&
-      !e.shiftKey &&
-      !e.altKey &&
-      e.key.toLowerCase() === 'p'
-    ) {
-      e.preventDefault()
-      bar.open = true
-      file.focus()
-      file.select()
-      return
-    }
-    if (
-      !e.isComposing &&
-      (e.metaKey || e.ctrlKey) &&
       !e.altKey &&
       !e.shiftKey &&
       e.key.toLowerCase() === 'f'
