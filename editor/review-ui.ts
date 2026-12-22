@@ -768,5 +768,9 @@ export function reviewUI(
       void poll()
     })
     .catch(error)
-  return { fix }
+  return {
+    fix,
+    inline: (before: string, after: string) =>
+      call<{ off: boolean; text: string }>('inline', { before, after })
+  }
 }

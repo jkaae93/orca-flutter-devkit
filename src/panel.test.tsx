@@ -382,6 +382,14 @@ test('shows which required checks are left and opens what needs work', async () 
       'ide.request': (input: unknown) => {
         const q = input as any
         calls.push(q)
+        if (q.action === 'issues')
+          return { branch: 'feat/abc-12', keys: ['ABC-12'], urls: ['https://issues.example/ABC-12'] }
+        if (q.action === 'pullRequest')
+          return {
+            number: 7, title: 'Login', url: 'https://example/pull/7', state: 'OPEN', draft: false,
+            decision: 'REVIEW_REQUIRED', reviews: [{ author: 'kim', state: 'COMMENTED' }],
+            checks: { passed: 2, failed: 1, pending: 0, failures: [{ name: 'lint', url: 'https://example/ci' }] }
+          }
         if (q.op !== 'status') return true
         return {
           base: 'origin/main', files: 3, goal: null, running: false,
@@ -406,6 +414,15 @@ test('shows which required checks are left and opens what needs work', async () 
   await panel.press({ text: '지금 확인' })
   await new Promise((done) => setTimeout(done, 30))
   assert.ok(calls.some((q) => q.action === 'work' && q.op === 'check'))
+  // GitHub is only asked when the button is pressed.
+  assert.ok(!calls.some((q) => q.action === 'pullRequest'))
+  await panel.press({ text: 'PR 조회' })
+  await new Promise((done) => setTimeout(done, 30))
+  assert.ok(panel.find({ text: '열림 · 리뷰 필요 · CI 통과 2개, 실패 1개, 진행 중 0개' }))
+  await panel.press({ text: '요약 만들기' })
+  const drawn = JSON.stringify(panel.tree())
+  for (const line of ['- 테스트: 다시 확인 필요 (통과 4개, 실패 0개)', '- 커버리지: 전체 75%', '- https://issues.example/ABC-12', 'PR: https://example/pull/7'])
+    assert.ok(drawn.includes(line), line)
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.refusals, [])
 })

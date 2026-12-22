@@ -12,6 +12,7 @@ import {
   StateEffect,
   StateField,
   Transaction,
+  WidgetType,
   bracketMatching,
   closeBrackets,
   closeBracketsKeymap,
@@ -163,6 +164,38 @@ const closingLabels = StateField.define<ReturnType<typeof drawClosing>>({
   provide: (field) => EditorView.decorations.from(field, (value) => value.marks)
 })
 
+class GhostText extends WidgetType {
+  constructor(readonly text: string) {
+    super()
+  }
+  eq(other: GhostText) {
+    return other.text === this.text
+  }
+  toDOM() {
+    const span = document.createElement('span')
+    span.className = 'cm-ghost'
+    span.textContent = this.text
+    return span
+  }
+}
+/** Suggested text drawn at the cursor. It is not part of the document until it is accepted. */
+type Ghost = { at: number; text: string } | null
+const setGhost = StateEffect.define<Ghost>()
+const ghostField = StateField.define<Ghost>({
+  create: () => null,
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(setGhost)) return effect.value
+    return tr.docChanged || tr.selection ? null : value
+  },
+  provide: (field) =>
+    EditorView.decorations.from(field, (ghost) =>
+      ghost
+        ? Decoration.set([
+            Decoration.widget({ widget: new GhostText(ghost.text), side: 1 }).range(ghost.at)
+          ])
+        : Decoration.none
+    )
+})
 const setPaused = StateEffect.define<number | null>()
 const pausedLine = StateField.define<RangeSet<unknown>>({
   create: () => Decoration.none,
@@ -351,6 +384,7 @@ export class CodeSurface {
           links,
           closingLabels,
           pausedLine,
+          ghostField,
           highlightSpecialChars(),
           history(),
           drawSelection(),
@@ -566,6 +600,17 @@ export class CodeSurface {
   }
   private lineStart(line: number) {
     return this.view.state.doc.line(line).from
+  }
+  get ghost() {
+    return this.view.state.field(ghostField)
+  }
+  showGhost(text: string | null) {
+    const at = this.view.state.selection.main.head
+    this.view.dispatch({ effects: setGhost.of(text ? { at, text } : null) })
+  }
+  acceptGhost() {
+    const { ghost } = this
+    if (ghost) this.replace(ghost.at, ghost.at, ghost.text)
   }
   /** Marks the line where the debugged app is paused; lines count from 1. */
   setPausedLine(line: number | null) {

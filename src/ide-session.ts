@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { coverageReport } from './ide-discovery'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -20,6 +20,24 @@ export type Profile = {
   args: string[]
   autoReload: boolean
 }
+/** The file a `package:` address names, from the nearest package configuration. */
+export function packageFile(cwd: string, uri: string) {
+  const match = /^package:([^/]+)\/(.+)$/.exec(uri)
+  if (!match) return uri
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    const config = join(dir, '.dart_tool', 'package_config.json')
+    if (existsSync(config)) {
+      const found = JSON.parse(readFileSync(config, 'utf8')).packages?.find(
+        (p: { name: string }) => p.name === match[1]
+      )
+      if (!found) return uri
+      const slash = (s: string) => (s.endsWith('/') ? s : s + '/')
+      const base = new URL(slash(found.rootUri), pathToFileURL(config))
+      return new URL(match[2], new URL(slash(found.packageUri ?? 'lib/'), base)).href
+    }
+    if (dir === dirname(dir)) return uri
+  }
+}
 export class AppRun {
   readonly id = randomUUID()
   state = 'starting'
@@ -30,6 +48,8 @@ export class AppRun {
   inspector = ''
   vm = ''
   sourceNavigation = false
+  /** Why the Inspector's last request to open a source failed. */
+  sourceProblem = ''
   readonly verified = new Map<string, number[]>()
   private dtd?: WebSocket
   error = ''
@@ -103,9 +123,15 @@ export class AppRun {
         if (m.event === 'app.debugPort') this.vm = v.wsUri
         if (m.event === 'app.dtd' && reveal) {
           this.dtd?.close()
-          this.dtd = connectInspector(v.uri, reveal, (ready) => {
-            this.sourceNavigation = ready
-          })
+          this.dtd = connectInspector(
+            v.uri,
+            reveal,
+            (uri) => packageFile(this.cwd, uri),
+            (ready, problem = '') => {
+              this.sourceNavigation = ready
+              this.sourceProblem = problem
+            }
+          )
         }
         if (m.event === 'app.stop') this.end(this.state === 'starting')
         if (['app.start', 'app.debugPort', 'app.started', 'app.stop'].includes(

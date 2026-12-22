@@ -10,6 +10,8 @@ import {
   List,
   ListItem,
   plugin,
+  shell,
+  Textarea,
   Row,
   Stack,
   Text,
@@ -17,12 +19,19 @@ import {
 } from 'orca'
 import { ide, review, scopeKey } from './panel-tools'
 import type { WorkCheck, WorkStatus } from './work-status'
+import type { PullRequest } from './team'
 
 const blank = () => ({
   scope: '',
   status: null as WorkStatus | null,
   comments: 0,
   goal: '',
+  /** undefined until the person asks for it. */
+  pr: undefined as PullRequest | null | undefined,
+  asking: false,
+  issues: { branch: '', keys: [] as string[], urls: [] as string[] },
+  issue: '',
+  summary: '',
   error: ''
 })
 const model = atom('flutter.work', blank())
@@ -35,14 +44,18 @@ export async function refreshWork() {
   loading = true
   if (read(model).scope !== scope) set(model, { ...blank(), scope })
   try {
-    const [status, comments] = await Promise.all([
+    const [status, comments, issues] = await Promise.all([
       ide('work', { op: 'status' }) as Promise<WorkStatus>,
-      review('list').catch(() => [])
+      review('list').catch(() => []),
+      ide('issues')
     ])
     if (scopeKey() !== scope) return
     const m = read(model)
+    const moved = m.issues.branch !== issues.branch
     patch({
       status,
+      issues,
+      ...(moved ? { pr: undefined, summary: '' } : {}),
       comments: comments.filter((r: { pinned: boolean; resolved: boolean }) => r.pinned && !r.resolved)
         .length,
       goal: m.status ? m.goal : String(status.goal ?? ''),
@@ -68,6 +81,13 @@ async function act(op: string, params: object = {}) {
   try {
     await ide('work', { op, ...params })
     await refreshWork()
+  } catch (e) {
+    patch({ error: String(e) })
+  }
+}
+async function saveIssue(change: { add?: string; remove?: string }) {
+  try {
+    patch({ issues: await ide('issues', change), error: '', ...(change.add ? { issue: '' } : {}) })
   } catch (e) {
     patch({ error: String(e) })
   }
@@ -156,6 +176,56 @@ export function workDetail(row: Row, goal: number | null, ko: boolean) {
     case 'comments':
       return t(`${row.count} pinned`, `고정한 질문 ${row.count}개`)
   }
+}
+
+const outcomes: Record<string, [string, string]> = {
+  APPROVED: ['approved', '승인'],
+  CHANGES_REQUESTED: ['changes requested', '변경 요청'],
+  REVIEW_REQUIRED: ['review required', '리뷰 필요'],
+  COMMENTED: ['commented', '의견'],
+  DISMISSED: ['dismissed', '무효'],
+  PENDING: ['pending', '대기'],
+  OPEN: ['open', '열림'],
+  MERGED: ['merged', '병합됨'],
+  CLOSED: ['closed', '닫힘']
+}
+const outcome = (value: string, ko: boolean) => outcomes[value]?.[ko ? 1 : 0] ?? value
+function prLine(pr: PullRequest, ko: boolean) {
+  const { passed, failed, pending } = pr.checks
+  return [
+    pr.draft ? (ko ? '초안' : 'draft') : outcome(pr.state, ko),
+    pr.decision && outcome(pr.decision, ko),
+    passed + failed + pending
+      ? ko
+        ? `CI 통과 ${passed}개, 실패 ${failed}개, 진행 중 ${pending}개`
+        : `CI ${passed} passed, ${failed} failed, ${pending} running`
+      : ko
+        ? 'CI 없음'
+        : 'no CI'
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+/** What was checked and what was not, to paste into a pull request or an issue. */
+export function workSummary(
+  rows: Row[],
+  status: WorkStatus,
+  issues: string[],
+  pr: PullRequest | null | undefined,
+  ko: boolean
+) {
+  const lines = [ko ? '## 검증 결과' : '## Verification', '']
+  for (const row of rows) {
+    const detail = workDetail(row, status.goal, ko)
+    const measured = row.id === 'coverage' && status.goal === null
+    lines.push(
+      `- ${names[row.id][ko ? 1 : 0]}: ` +
+        (measured && row.state === 'passed' ? detail : states[row.state][ko ? 1 : 0] + (detail ? ` (${detail})` : ''))
+    )
+  }
+  if (issues.length) lines.push('', ko ? '## 관련 이슈' : '## Issues', '', ...issues.map((url) => '- ' + url))
+  if (pr) lines.push('', `PR: ${pr.url}`)
+  return lines.join('\n')
 }
 
 export function workContent(ko: boolean) {
@@ -271,6 +341,126 @@ export function workContent(ko: boolean) {
           <Stack gap="sm">{optional.map(card)}</Stack>
         </Card>
       ) : null}
+      <Card
+        title={t('Pull request', 'Pull request')}
+        description={t(
+          'Read with your GitHub CLI when you press the button.',
+          '버튼을 누를 때만 GitHub CLI로 조회하며, 내용을 바꾸지 않습니다.'
+        )}
+      >
+        <Stack gap="xs">
+          <Row gap="xs" wrap>
+            <Button
+              size="sm"
+              variant="outline"
+              icon="refresh"
+              disabled={m.asking}
+              onPress={() => {
+                patch({ asking: true, error: '' })
+                void ide('pullRequest')
+                  .then((pr) => patch({ pr }))
+                  .catch((e) => patch({ error: String(e) }))
+                  .finally(() => patch({ asking: false }))
+              }}
+            >
+              {m.asking ? t('Reading…', '조회 중') : t('Read pull request', 'PR 조회')}
+            </Button>
+            {m.pr ? (
+              <Button size="sm" variant="outline" onPress={() => shell.openExternal(m.pr!.url)}>
+                {t('Open in browser', '브라우저에서 열기')}
+              </Button>
+            ) : null}
+          </Row>
+          {m.pr === null ? (
+            <Text size="sm" muted>
+              {t('This branch has no pull request', '이 브랜치의 PR이 없습니다')}
+            </Text>
+          ) : null}
+          {m.pr ? (
+            <Stack gap="xs">
+              <Text weight="medium">{`#${m.pr.number} ${m.pr.title}`}</Text>
+              <Text size="sm" muted>
+                {prLine(m.pr, ko)}
+              </Text>
+              {m.pr.reviews.map((r, i) => (
+                <Text key={'review' + i} size="sm">
+                  {r.author + ' · ' + outcome(r.state, ko)}
+                </Text>
+              ))}
+              {m.pr.checks.failures.slice(0, 8).map((c, i) => (
+                <Button
+                  key={'ci' + i}
+                  size="sm"
+                  variant="ghost"
+                  tone="danger"
+                  disabled={!/^https?:/.test(c.url)}
+                  onPress={() => shell.openExternal(c.url)}
+                >
+                  {t('Failed: ', '실패: ') + c.name}
+                </Button>
+              ))}
+            </Stack>
+          ) : null}
+        </Stack>
+      </Card>
+      <Card
+        title={t('Issues', '이슈')}
+        description={
+          m.issues.keys.length
+            ? t('In the branch name: ', '브랜치 이름에 있는 키: ') + m.issues.keys.join(', ')
+            : t('Links are kept on this computer for each branch.', '링크는 브랜치별로 이 컴퓨터에만 저장합니다.')
+        }
+      >
+        <Stack gap="xs">
+          {m.issues.urls.map((url) => (
+            <Row key={url} gap="xs" align="center" justify="between">
+              <Button size="sm" variant="ghost" onPress={() => shell.openExternal(url)}>
+                {url.replace(/^https?:\/\//, '')}
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => void saveIssue({ remove: url })}>
+                {t('Remove', '제거')}
+              </Button>
+            </Row>
+          ))}
+          <Row gap="xs" align="end">
+            <Input
+              label={t('Issue address', '이슈 주소')}
+              placeholder="https://"
+              value={m.issue}
+              onChange={(issue) => patch({ issue })}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!m.issue.trim()}
+              onPress={() => void saveIssue({ add: m.issue })}
+            >
+              {t('Add', '추가')}
+            </Button>
+          </Row>
+        </Stack>
+      </Card>
+      <Card title={t('Summary', '검증 요약')}>
+        <Stack gap="xs">
+          <Row>
+            <Button
+              size="sm"
+              variant="outline"
+              onPress={() => patch({ summary: workSummary(rows, status, m.issues.urls, m.pr, ko) })}
+            >
+              {t('Write summary', '요약 만들기')}
+            </Button>
+          </Row>
+          {m.summary ? (
+            <Textarea
+              label={t('Select and copy', '선택해서 복사하세요')}
+              rows={10}
+              value={m.summary}
+              onChange={(summary) => patch({ summary })}
+            />
+          ) : null}
+        </Stack>
+      </Card>
       <Card
         title={t('Coverage goal', '커버리지 목표')}
         description={t(

@@ -15,6 +15,7 @@ import { LanguageWorkspace } from './ide-language'
 import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
 import { WorkChecks } from './work-status'
+import { currentBranch, issueKeys, issueUrl, pullRequest } from './team'
 import { AppRun, TestRun, type Profile, type Breakpoint } from './ide-session'
 
 export function inside(root: string, file: string) {
@@ -1101,6 +1102,23 @@ export function registerIde(
         }
         throw Error('Unknown action')
       }
+      case 'pullRequest':
+        return pullRequest(w.root)
+      case 'issues': {
+        const branch = await currentBranch(w.root),
+          key = 'ide.issues.' + q.workspaceId
+        if (q.add || q.remove)
+          await storeChange(key, (prior) => {
+            const all = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {}
+            const own = (Array.isArray(all[branch]) ? all[branch] : []).filter(
+              (url: string) => url !== q.remove
+            )
+            if (q.add) own.push(issueUrl(q.add))
+            return { ...all, [branch]: [...new Set(own)].slice(-20) }
+          })
+        const saved = (await orca.storage.get(key)) as Record<string, string[]> | null
+        return { branch, keys: issueKeys(branch), urls: saved?.[branch] ?? [] }
+      }
       case 'launchConfigs':
         return launchConfigs(w.root)
       case 'debug':
@@ -1138,6 +1156,7 @@ export function registerIde(
               inspect: !!r.inspector,
               inspectorUrl: r === selectedRun ? r.inspector : '',
               sourceNavigation: r.sourceNavigation,
+              sourceProblem: r.sourceProblem,
               exceptions: r.exceptions,
               debug: r.debug.state,
               epoch: r.debug.epoch,

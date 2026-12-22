@@ -599,8 +599,50 @@ async function main(): Promise<void> {
     }
   }
 
+  let inlineSeq = 0
+  /** Asks for a suggestion at the cursor. Only this key sends code, and only while the setting is on. */
+  async function inlineSuggestion(): Promise<void> {
+    const ko = orca.locale?.startsWith('ko')
+    if (editor.readOnly || editor.cursors > 1 || editor.selectionStart !== editor.selectionEnd) return
+    const seq = ++inlineSeq
+    const { value, selectionStart: at } = editor
+    closeSuggest()
+    editor.showGhost(null)
+    showToast(ko ? 'AI 제안을 만들고 있습니다' : 'Asking for a suggestion')
+    const { off, text } = await review.inline(value.slice(0, at), value.slice(at))
+    if (seq !== inlineSeq) return
+    if (off) {
+      showToast(
+        ko
+          ? 'Orca 설정의 Flutter DevKit에서 인라인 AI 제안을 켜면 사용할 수 있습니다'
+          : 'Turn on inline AI suggestions in the Flutter DevKit settings first',
+        'warn'
+      )
+      return
+    }
+    if (editor.value !== value || editor.selectionStart !== at || editor.selectionEnd !== at) return
+    if (!text) {
+      showToast(ko ? '제안할 내용이 없습니다' : 'No suggestion')
+      return
+    }
+    closeSuggest()
+    editor.showGhost(text)
+    showToast(ko ? 'Tab으로 넣고 Esc로 취소합니다' : 'Tab to insert, Esc to dismiss')
+  }
+
   editor.on('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'Backslash') {
+      e.preventDefault()
+      void inlineSuggestion().catch((error) => showToast(String(error), 'warn'))
+      return
+    }
+    if (editor.ghost && !suggestOpen && (e.key === 'Tab' || e.key === 'Escape') && !e.shiftKey) {
+      e.preventDefault()
+      if (e.key === 'Tab') editor.acceptGhost()
+      else editor.showGhost(null)
+      return
+    }
     if ((isMac ? e.metaKey : e.ctrlKey) && e.key === '.') {
       e.preventDefault()
       if (!editor.readOnly) void showActions()

@@ -3,6 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { previewRename, applyRename } from './ide-workspace-edit'
 import { testDeclarations, coverageReport, relatedTests } from './ide-discovery'
 import { redact } from './redact'
+import { inlineRequest, inlineText } from './inline'
+import { issueKeys, issueUrl, pullRequest } from './team'
+import { packageFile } from './ide-session'
 import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
 import { test, assert, mockHost, mountWorker } from 'orca/testing'
@@ -755,6 +758,52 @@ require('node:fs').writeFileSync(a[a.indexOf('--coverage-path')+1],'SF:lib/a.dar
     assert.deepEqual([(await status()).by.l10n.required, (await status()).by.l10n.count > 0], [true, true])
   } finally {
     await stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('reads a pull request and names what CI says', async () => {
+  const run = (code: number, stdout: string, stderr = '') => async (_bin: string, args: string[]) => {
+    assert.deepEqual(args.slice(0, 2), ['pr', 'view'])
+    return { code, stdout, stderr, timedOut: false }
+  }
+  assert.equal(await pullRequest('/r', run(1, '', 'no pull requests found for branch "x"')), null)
+  await assert.rejects(() => pullRequest('/r', run(4, '', 'To get started with GitHub CLI, please run: gh auth login')), /auth login/)
+  const pr = await pullRequest('/r', run(0, JSON.stringify({
+    number: 3, title: 'T', url: 'https://x/3', state: 'OPEN', isDraft: true, reviewDecision: null,
+    latestReviews: [{ author: { login: 'kim' }, state: 'APPROVED' }],
+    statusCheckRollup: [
+      { name: 'a', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'b', status: 'IN_PROGRESS', conclusion: '' },
+      { name: 'c', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://x/c' },
+      { context: 'd', state: 'SUCCESS' }
+    ]
+  })))
+  assert.deepEqual(pr?.checks, { passed: 2, failed: 1, pending: 1, failures: [{ name: 'c', url: 'https://x/c' }] })
+  assert.deepEqual(issueKeys('feat/tech-12-login'), ['TECH-12'])
+  assert.throws(() => issueUrl('javascript:alert(1)'))
+})
+
+test('sends only the code around the cursor and drops what an answer repeats', () => {
+  const sent = inlineRequest('a'.repeat(9000) + "\nconst token = 'abc123';\n  final x", '\n' + 'b'.repeat(9000))
+  assert.ok(sent.length < 8400 && !sent.includes('abc123'))
+  const text = (insert: string, before: string, after = '') => inlineText(JSON.stringify({ insert }), before, after)
+  assert.equal(text(' = 1;', '  final x'), ' = 1;')
+  assert.equal(text('  final x = 1;', '  final x'), ' = 1;')
+  assert.equal(text('final x = 1;', '  final x'), ' = 1;')
+  assert.equal(text('1);', 'f(', ');\n}'), '1')
+  assert.equal(text('  \n', 'x'), '')
+})
+
+test('opens package addresses from the Inspector through the package configuration', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-uri-')))
+  try {
+    mkdirSync(join(root, 'app/.dart_tool'), { recursive: true })
+    writeFileSync(join(root, 'app/.dart_tool/package_config.json'),
+      JSON.stringify({ packages: [{ name: 'ui', rootUri: '../../ui', packageUri: 'lib/' }] }))
+    assert.equal(packageFile(join(root, 'app'), 'package:ui/src/b.dart'), pathToFileURL(join(root, 'ui/lib/src/b.dart')).href)
+    assert.equal(packageFile(join(root, 'app'), 'package:none/b.dart'), 'package:none/b.dart')
+  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })

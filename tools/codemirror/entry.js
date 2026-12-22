@@ -34,6 +34,7 @@ export {
   EditorView,
   GutterMarker,
   ViewPlugin,
+  WidgetType,
   drawSelection,
   dropCursor,
   gutter,

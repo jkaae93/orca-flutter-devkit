@@ -2,7 +2,8 @@
 export function connectInspector(
   endpoint: string,
   reveal: (uri: string, line: number, column: number) => Promise<void>,
-  state: (value: boolean) => void
+  resolve: (uri: string) => string,
+  state: (ready: boolean, problem?: string) => void
 ) {
   const url = new URL(endpoint)
   if (
@@ -20,6 +21,7 @@ export function connectInspector(
         params: { service: 'Editor', method: 'navigateToCode' }
       })
     )
+  let ready = false
   ws.onclose = () => state(false)
   ws.onerror = () => state(false)
   ws.onmessage = async (e) => {
@@ -30,21 +32,24 @@ export function connectInspector(
       return
     }
     if (msg.id === 1 && !msg.method) {
-      state(!msg.error)
+      ready = !msg.error
+      state(ready, msg.error ? String(msg.error.message ?? 'Registration failed') : '')
       return
     }
     if (msg.method !== 'Editor.navigateToCode' || msg.id == null) return
     let reply
     try {
-      if (!String(msg.params?.uri).startsWith('file:'))
-        throw Error('A local file URI is required')
+      const uri = resolve(String(msg.params?.uri))
+      if (!uri.startsWith('file:')) throw Error('A local file URI is required')
       await reveal(
-        msg.params.uri,
+        uri,
         Math.max(0, (msg.params.line ?? 1) - 1),
         Math.max(0, (msg.params.column ?? 1) - 1)
       )
+      state(ready, '')
       reply = { result: { type: 'Success' } }
     } catch (e) {
+      state(ready, String(msg.params?.uri ?? '').split('/').pop() + ': ' + String(e))
       reply = { error: { code: 144, message: String(e) } }
     }
     if (ws.readyState === 1)

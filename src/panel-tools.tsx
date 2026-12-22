@@ -39,6 +39,8 @@ type Run = {
   thread: number
   exceptions?: string
   inspectorUrl?: string
+  sourceNavigation?: boolean
+  sourceProblem?: string
 }
 type TestCase = {
   caseId: number
@@ -335,6 +337,27 @@ async function act(fn: () => unknown) {
   } finally {
     if (g === generation) patch({ busy: false })
   }
+}
+/** Why the Inspector may not open the source of a widget, or nothing when it can. */
+function sourceNote(r: Run, ko: boolean) {
+  if (r.profile.mode !== 'debug')
+    return ko
+      ? '위젯의 소스 위치는 debug 모드로 실행한 앱에서만 제공됩니다'
+      : 'Widgets only know their source in debug mode'
+  if (r.profile.args.includes('--no-track-widget-creation'))
+    return ko
+      ? '--no-track-widget-creation 때문에 위젯의 소스 위치를 알 수 없습니다'
+      : '--no-track-widget-creation hides the source of widgets'
+  if (r.sourceProblem?.includes('outside this workspace'))
+    return ko
+      ? 'SDK나 외부 패키지의 위젯이어서 이 워크스페이스에서 열 수 없습니다'
+      : 'That widget belongs to the SDK or a package outside this workspace'
+  if (r.sourceProblem) return (ko ? '소스를 열지 못했습니다: ' : 'Could not open the source: ') + r.sourceProblem
+  if (!r.sourceNavigation)
+    return ko
+      ? 'Inspector의 소스 이동이 연결되지 않았습니다. 이 Flutter 버전이 Dart Tooling Daemon을 지원하는지 확인하세요'
+      : 'Source navigation is not connected; check that this Flutter version has the Dart Tooling Daemon'
+  return ''
 }
 export function toolPicker(ko: boolean, device: string | null, extra: string) {
   const modes: Option[] = [
@@ -671,6 +694,7 @@ export function toolsContent(ko: boolean) {
                 !r?.inspectorUrl
               )}
             </Row>
+            {r?.inspectorUrl && sourceNote(r, ko) ? <Text>{sourceNote(r, ko)}</Text> : null}
             {choose(
               t('DevTools screen', 'DevTools 화면'),
               m.devPage,

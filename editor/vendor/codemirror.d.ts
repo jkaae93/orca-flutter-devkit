@@ -51,6 +51,7 @@ export const EditorState: {
 }
 export interface Transaction {
   state: EditorState
+  selection?: unknown
   docChanged: boolean
   changes: { mapPos(pos: number, assoc?: number): number }
   effects: readonly StateEffect<unknown>[]
@@ -154,7 +155,14 @@ export const Decoration: {
   line(spec: { class?: string; attributes?: Record<string, string> }): {
     range(from: number): unknown
   }
+  widget(spec: { widget: WidgetType; side?: number }): {
+    range(from: number): unknown
+  }
   set(ranges: readonly unknown[], sort?: boolean): RangeSet<unknown>
+}
+export class WidgetType {
+  eq(other: WidgetType): boolean
+  toDOM(): HTMLElement
 }
 export class GutterMarker {
   elementClass: string
