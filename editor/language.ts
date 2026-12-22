@@ -12,6 +12,7 @@ import type { CodeSurface, SurfaceDiagnostic } from './surface'
 export function languageEditor(editor: CodeSurface) {
   const request = client(),
     bar = document.getElementById('language-tools') as HTMLDetailsElement
+  const summary = bar.querySelector('summary')!
   const content = el('div', bar),
     file = el('input', content)
   file.placeholder = 'lib/main.dart'
@@ -62,15 +63,19 @@ export function languageEditor(editor: CodeSurface) {
     const selectedPath = file.value.trim()
     const text = editor.value,
       v = ++version
-    const res = await request('bind', {
-      file: selectedPath,
+    await bound(
+      selectedPath,
       text,
-      version: v
-    })
+      await request('bind', { file: selectedPath, text, version: v })
+    )
+  }
+  async function bound(selectedPath: string, text: string, res: any) {
     boundPath = selectedPath
     uri = res.uri
     last = text
+    file.value = selectedPath
     status.textContent = selectedPath
+    summary.textContent = 'Dart tools · ' + selectedPath
     document.dispatchEvent(
       new CustomEvent('dart-bound', { detail: selectedPath })
     )
@@ -78,6 +83,18 @@ export function languageEditor(editor: CodeSurface) {
     await sync()
   }
   add('Bind Dart file', bind)
+  /** Binds without asking when the worker is sure which file this is; otherwise nothing changes. */
+  let attempt: Promise<void> = Promise.resolve()
+  function autoBind() {
+    attempt = attempt
+      .then(async () => {
+        if (uri || disposed) return
+        const text = editor.value
+        const res = await request('autoBind', { text, version: ++version })
+        if (res) await bound(res.file, text, res)
+      })
+      .catch(error)
+  }
   const korean = orca.locale?.startsWith('ko')
   const files = el('datalist', content)
   files.id = 'workspace-dart-files'
@@ -492,6 +509,8 @@ export function languageEditor(editor: CodeSurface) {
     }
   }
   void poll()
+  autoBind()
+  orca.plugin.on('ide.opened', autoBind)
   orca.plugin.on('ide.reveal', (p: any) => {
     if (p.uri === uri) {
       goto(p, p.end, p.scroll)

@@ -221,3 +221,97 @@ test('discovers nested Dart test groups and combines LCOV records for repeated s
     [{ file: 'lib/a.dart', total: 2, missed: [3] }]
   )
 })
+
+test('binds a Navigator by itself only to a file the plugin just opened and no other file matches', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-autobind-')))
+  const dart = join(root, 'dart')
+  // A language server that only answers `initialize`.
+  writeFileSync(
+    dart,
+    `#!/usr/bin/env node
+let b=Buffer.alloc(0)
+process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
+  const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return
+  const n=+/Content-Length: (\\d+)/i.exec(b.slice(0,i))[1];if(b.length<i+4+n)return
+  const m=JSON.parse(b.slice(i+4,i+4+n));b=b.slice(i+4+n)
+  if(m.id!=null){const s=JSON.stringify({jsonrpc:'2.0',id:m.id,result:{capabilities:{}}})
+    process.stdout.write('Content-Length: '+Buffer.byteLength(s)+'\\r\\n\\r\\n'+s)}
+}})
+`
+  )
+  chmodSync(dart, 0o755)
+  const path = join(root, 'app')
+  mkdirSync(path)
+  writeFileSync(join(path, 'pubspec.yaml'), 'name: app')
+  const texts = { 'one.dart': 'class One {}', 'twin_a.dart': 'class T {}', 'twin_b.dart': 'class T {}' }
+  for (const [name, text] of Object.entries(texts)) writeFileSync(join(path, name), text)
+  const workspace = { id: 'w', path, name: 'w', kind: 'worktree' as const, hostId: 'local', branch: 'w' }
+  const host = mockHost({
+    settings: { dartPath: dart },
+    results: { 'workspace.list': { workspaces: [workspace], truncated: false } }
+  })
+  let opens = true
+  let service!: ReturnType<typeof registerIde>
+  const worker = await mountWorker(
+    {
+      default: (orca) => {
+        // The test kit calls every handler as a panel; these requests come from an editor.
+        const handle = ((name: string, fn: (input: unknown, ctx: any) => unknown) =>
+          orca.panels.handle(name as never, ((input: unknown, ctx: any) =>
+            fn(input, { ...ctx, panel: { ...ctx.panel, surface: 'editor' } })) as never)) as never
+        const editorOrca = {
+          ...orca,
+          panels: { post: orca.panels.post.bind(orca.panels), handle }
+        } as typeof orca
+        service = registerIde(editorOrca, () => {}, async () => ({
+          code: opens ? 0 : 1,
+          stdout: '{"ok":true}',
+          stderr: opens ? '' : 'refused',
+          timedOut: false
+        }))
+      },
+      deactivate: () => service.dispose()
+    },
+    { host }
+  )
+  const ask = (action: string, extra: object = {}) =>
+    worker.request(
+      'ide.request',
+      { workspaceId: 'w', root: path, action, ...extra },
+      { panel: 'dart-navigator' }
+    )
+  const autoBind = (text: string) => ask('autoBind', { text, version: 1 }) as Promise<any>
+  try {
+    // Opened by the user in Orca: the same text is not enough.
+    assert.equal(await autoBind(texts['one.dart']), null)
+
+    // Two files with this text: the person has to choose.
+    await ask('reveal', { file: 'twin_a.dart' })
+    assert.equal(await autoBind(texts['twin_a.dart']), null)
+
+    // Another file's editor, and one with unsaved edits, while one.dart is being opened.
+    await ask('reveal', { file: 'one.dart', line: 3, character: 2 })
+    assert.equal(worker.posts.at(-1)?.event, 'ide.opened')
+    assert.equal(await autoBind(texts['twin_b.dart']), null)
+    assert.equal(await autoBind(texts['one.dart'] + '\n'), null)
+    assert.deepEqual(service.activeFiles('w'), [])
+
+    const bound = await autoBind(texts['one.dart'])
+    assert.equal(bound.file, 'one.dart')
+    assert.equal(bound.uri, pathToFileURL(join(path, 'one.dart')).href)
+    assert.equal(bound.location.line, 3)
+    assert.deepEqual(service.activeFiles('w'), ['one.dart'])
+
+    // One open binds one editor.
+    await ask('close')
+    assert.equal(await autoBind(texts['one.dart']), null)
+
+    // An open that Orca refused leaves nothing to bind.
+    opens = false
+    await assert.rejects(() => ask('reveal', { file: 'one.dart' }))
+    assert.equal(await autoBind(texts['one.dart']), null)
+  } finally {
+    await worker.deactivate()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

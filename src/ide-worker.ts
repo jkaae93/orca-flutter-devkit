@@ -103,6 +103,8 @@ type Space = {
   breaksReady?: boolean
   breaks: Map<string, Breakpoint[]>
   external: Set<string>
+  /** Dart files this plugin just asked Orca to open, with when each stops counting. */
+  opening: Map<string, number>
   history: {
     uri: string
     line: number
@@ -235,6 +237,7 @@ export function registerIde(
         browserWatches: new Map(),
         languages: new Map(),
         external: new Set(),
+        opening: new Map(),
         runs: new Map(),
         tests: new Map(),
         breaks: new Map(),
@@ -277,6 +280,23 @@ export function registerIde(
       }
     w.breaksReady = true
   }
+  async function sameText(w: Space, text: string) {
+    const size = Buffer.byteLength(text)
+    const matches: string[] = []
+    for (const file of await dartFiles(w.root)) {
+      try {
+        const path = inside(w.root, file)
+        if (
+          statSync(path).size === size &&
+          (await readFile(path, 'utf8')) === text
+        )
+          matches.push(file)
+      } catch {
+        /* A file may disappear while the directory is being scanned. */
+      }
+    }
+    return matches
+  }
   async function reveal(
     w: Space,
     id: string,
@@ -290,7 +310,10 @@ export function registerIde(
     const loc = { line, character, ...restore }
     const frame = [...owners].find(([, d]) => d.w === w && d.uri === uri)?.[0]
     if (path.toLowerCase().endsWith('.dart')) {
-      if (!frame) w.locations.set(uri, loc)
+      if (!frame) {
+        w.locations.set(uri, loc)
+        w.opening.set(path, Date.now() + 30000)
+      }
       const bundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
       const cli =
         process.env.ORCA_CLI_COMMAND ||
@@ -315,10 +338,16 @@ export function registerIde(
           )
       } catch (error) {
         if (w.locations.get(uri) === loc) w.locations.delete(uri)
+        w.opening.delete(path)
         throw error
       }
       if (frame)
         orca.panels.post('ide.reveal', { uri, ...loc }, { panel: frame })
+      else if (w.opening.has(path)) {
+        // The tab may have been open already, unbound: ask it to try again.
+        w.opening.set(path, Date.now() + 10000)
+        orca.panels.post('ide.opened', {})
+      }
     } else
       await orca.host.call('editor.open', {
         workspaceId: id,
@@ -477,6 +506,43 @@ export function registerIde(
         throw Error('Close duplicate Navigator bindings before applying edits')
       return docs[0]
     }
+    const bind = async (file: string) => {
+      if (ctx.panel.surface !== 'editor') throw Error('Editor required')
+      const path = inside(w.root, file)
+      if (!path.endsWith('.dart') || !statSync(path).isFile())
+        throw Error('Select a Dart file')
+      const uri = pathToFileURL(path).href,
+        prior = owners.get(owner)
+      const p = await prefs()
+      const lastProfile = (await orca.storage.get(storeKey)) as Profile | null
+      const root = lastProfile ? resolve(w.root, lastProfile.folder) : w.root
+      const rel = relative(root, path)
+      const sdk = profileSdk(
+        w.root,
+        dirname(path),
+        lastProfile &&
+          rel !== '..' &&
+          !rel.startsWith('..' + sep) &&
+          !isAbsolute(rel)
+          ? lastProfile
+          : {},
+        'dart',
+        String(p.dartPath || 'dart')
+      )
+      let lang = w.languages.get(sdk)
+      if (!lang) {
+        lang = new LanguageWorkspace(w.root, sdk, changed)
+        w.languages.set(sdk, lang)
+      }
+      await lang.sync(uri, owner, q.text, q.version)
+      if (prior && (prior.uri !== uri || prior.lang !== lang))
+        prior.lang.close(prior.uri, owner)
+      owners.set(owner, { w, uri, lang })
+      const location = w.locations.get(uri)
+      w.locations.delete(uri)
+      w.opening.delete(path)
+      return { uri, location: location ?? null }
+    }
     switch (q.action) {
       case 'applyRename': {
         const preview = previews.get(owner)
@@ -516,21 +582,7 @@ export function registerIde(
       case 'fileSuggestions': {
         if (ctx.panel.surface !== 'editor' || typeof q.text !== 'string')
           throw Error('Editor required')
-        const size = Buffer.byteLength(q.text)
-        const matches: string[] = []
-        for (const file of await dartFiles(w.root)) {
-          try {
-            const path = inside(w.root, file)
-            if (
-              statSync(path).size === size &&
-              (await readFile(path, 'utf8')) === q.text
-            )
-              matches.push(file)
-          } catch {
-            /* A file may disappear while the directory is being scanned. */
-          }
-        }
-        return matches
+        return sameText(w, q.text)
       }
       case 'testFiles':
         return dartFiles(inside(w.root, q.folder || '.'), true)
@@ -608,41 +660,21 @@ export function registerIde(
         await execute(bin, ['emulators', '--launch', q.id], { cwd: w.root })
         return true
       }
-      case 'bind': {
-        if (ctx.panel.surface !== 'editor') throw Error('Editor required')
-        const path = inside(w.root, q.file)
-        if (!path.endsWith('.dart') || !statSync(path).isFile())
-          throw Error('Select a Dart file')
-        const uri = pathToFileURL(path).href,
-          prior = owners.get(owner)
-        const p = await prefs()
-        const lastProfile = (await orca.storage.get(storeKey)) as Profile | null
-        const root = lastProfile ? resolve(w.root, lastProfile.folder) : w.root
-        const rel = relative(root, path)
-        const sdk = profileSdk(
-          w.root,
-          dirname(path),
-          lastProfile &&
-            rel !== '..' &&
-            !rel.startsWith('..' + sep) &&
-            !isAbsolute(rel)
-            ? lastProfile
-            : {},
-          'dart',
-          String(p.dartPath || 'dart')
-        )
-        let lang = w.languages.get(sdk)
-        if (!lang) {
-          lang = new LanguageWorkspace(w.root, sdk, changed)
-          w.languages.set(sdk, lang)
-        }
-        await lang.sync(uri, owner, q.text, q.version)
-        if (prior && (prior.uri !== uri || prior.lang !== lang))
-          prior.lang.close(prior.uri, owner)
-        owners.set(owner, { w, uri, lang })
-        const location = w.locations.get(uri)
-        w.locations.delete(uri)
-        return { uri, location: location ?? null }
+      case 'bind':
+        return bind(q.file)
+      case 'autoBind': {
+        // The frame never learns its file's path, so bind without asking only when this plugin just
+        // opened the file and no other Dart file in the workspace has the same text.
+        if (ctx.panel.surface !== 'editor' || typeof q.text !== 'string')
+          throw Error('Editor required')
+        const now = Date.now()
+        for (const [path, until] of w.opening)
+          if (until < now) w.opening.delete(path)
+        if (!w.opening.size || owners.has(owner)) return null
+        const matches = await sameText(w, q.text)
+        if (matches.length !== 1 || !w.opening.delete(inside(w.root, matches[0])))
+          return null
+        return { file: matches[0], ...(await bind(matches[0])) }
       }
       case 'close': {
         previews.delete(owner)
