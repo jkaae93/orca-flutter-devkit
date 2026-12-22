@@ -1,5 +1,6 @@
 import { browserIconPath } from './browser-icons'
 import { debug, setupTools, toolMode, toolPicker, toolsContent, toolsWorkspace } from './panel-tools'
+import { refreshWork, setupWork, workContent } from './panel-work'
 import {
   atom,
   Badge,
@@ -256,6 +257,7 @@ async function loadState(signal?: AbortSignal): Promise<void> {
 
 export function setup(ctx: PanelContext): void {
   setupTools(ctx, () => read(activeTabAtom) === 'run')
+  setupWork(ctx, () => read(activeTabAtom) === 'work')
   ctx.subscriptions.push(
     plugin.on('flutter.directoryChanged', ({ workspaceId, directory, child }) => {
       if (workspaceId !== read(stateAtom).project.workspaceId) return
@@ -509,6 +511,7 @@ export default function FlutterPanel() {
       : t.statusRunning
   const coreNav: NavItem[] = [
     { id: 'run', label: t.navRun, tooltip: t.navRunTip, icon: 'play' },
+    { id: 'work', label: ko ? '작업 현황' : 'Work', tooltip: ko ? '작업 현황과 필수 확인 항목' : 'Work status and required checks', icon: 'check' },
     { id:'files',label:locale==='ko'?'파일':'Files',tooltip:locale==='ko'?'파일 브라우저':'File browser',icon:'folder'},
     { id: 'symbols', label: t.navClasses, tooltip: `${t.navClasses} (${symbolCount})`, icon: 'blocks' },
     { id: 'analyze', label: t.navAnalyze, tooltip: `${t.navAnalyze} (${issues.length})`, icon: 'bug' },
@@ -630,6 +633,7 @@ export default function FlutterPanel() {
   function navigate(id: string) {
     set(activeTabAtom, id)
     if (id === 'files') { void browse(); flushChanges() }
+    if (id === 'work') void refreshWork()
   }
   const renderNavButton = (nav: NavItem) =>
     navDisplayMode === 'icon-only' ? (
@@ -814,6 +818,7 @@ export default function FlutterPanel() {
                 <Stack gap="none">{fileRows('')}</Stack>
               </Stack>
             ) : null}
+            {currentTab === 'work' ? workContent(ko) : null}
             {currentTab === 'run'
               ? toolPicker(
                   locale === 'ko',

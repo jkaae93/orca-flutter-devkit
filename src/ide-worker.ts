@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { LanguageWorkspace } from './ide-language'
 import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
+import { WorkChecks } from './work-status'
 import { AppRun, TestRun, type Profile, type Breakpoint } from './ide-session'
 
 export function inside(root: string, file: string) {
@@ -103,6 +104,7 @@ type Space = {
   languages: Map<string, LanguageWorkspace>
   runs: Map<string, AppRun>
   tests: Map<string, TestRun>
+  work?: WorkChecks
   selectedId: string
   reloadId: string
   breaksReady?: boolean
@@ -216,6 +218,7 @@ export function registerIde(
     for (const watcher of w.browserWatches.values()) watcher.close()
     for (const l of w.languages.values()) l.stop()
     for (const r of w.runs.values()) r.dispose()
+    w.work?.cancel()
     for (const t of w.tests.values()) t.stop()
     for (const [key, d] of owners)
       if (d.w === w) {
@@ -1062,6 +1065,41 @@ export function registerIde(
               ? run.output.trim().slice(-4000)
               : ''
         }
+      }
+      case 'work': {
+        const goalKey = 'ide.coverageGoal.' + q.workspaceId
+        const work = (w.work ??= new WorkChecks(w.root, {
+          dart: async () =>
+            profileSdk(w.root, w.root, {}, 'dart', String((await prefs()).dartPath || 'dart')),
+          lineLength: async () => Number((await prefs()).formatLineLength) || 80,
+          test: async (dir) => {
+            const run = new TestRun(dir, await flutterFor(w, dir), '', '', true)
+            w.tests.set(run.id, run)
+            return run
+          }
+        }))
+        switch (q.op) {
+          case 'status': {
+            const goal = await orca.storage.get(goalKey)
+            return work.status(typeof goal === 'number' ? goal : null)
+          }
+          case 'check':
+            work.check()
+            return true
+          case 'cancel':
+            work.cancel()
+            return true
+          case 'acceptGenerated':
+            await work.acceptGenerated()
+            return true
+          case 'goal': {
+            const goal = q.goal === '' ? null : Number(q.goal)
+            if (goal !== null && !(goal >= 0 && goal <= 100)) throw Error('Enter 0 to 100')
+            await orca.storage.set(goalKey, goal)
+            return true
+          }
+        }
+        throw Error('Unknown action')
       }
       case 'launchConfigs':
         return launchConfigs(w.root)

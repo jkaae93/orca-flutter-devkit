@@ -169,11 +169,12 @@ function call<T = any>(name: string, params: object = {}): Promise<T> {
       return result as T
     })
 }
-const ide = (action: string, params: object = {}) =>
+export const scopeKey = () => (scope ? scope.workspaceId + '\n' + scope.root : '')
+export const ide = (action: string, params: object = {}) =>
   call('ide.request', { action, ...params })
 /** Drives the managed session from the Run card, with the same commands as the editor's keys. */
 export const debug = (op: string) => ide('debug', { op })
-const review = (action: string, params: object = {}) =>
+export const review = (action: string, params: object = {}) =>
   call('review.' + action, params)
 export function toolsWorkspace(s: FlutterState) {
   const { workspaceId, workspacePath: root } = s.project

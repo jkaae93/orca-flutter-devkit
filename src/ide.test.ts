@@ -16,6 +16,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { LanguageWorkspace } from './ide-language'
 import { registerIde } from './ide-worker'
 import { SdkPeer } from './sdk-peer'
@@ -672,3 +673,88 @@ async function editorWorker(path: string, settings: Record<string, string>) {
     stop: () => worker.deactivate()
   }
 }
+
+test('work status follows the code: results expire on edits and survive a commit', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-work-')))
+  const path = join(root, 'app')
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: path, stdio: 'pipe' })
+  const write = (file: string, text: string) => {
+    mkdirSync(dirname(join(path, file)), { recursive: true })
+    writeFileSync(join(path, file), text)
+  }
+  write('pubspec.yaml', 'name: app\n')
+  write('lib/a.dart', 'a')
+  write('test/a_test.dart', '')
+  write('lib/l10n/app_en.arb', '{"@@locale":"en","hi":"hi"}')
+  write('lib/l10n/app_ko.arb', '{"@@locale":"ko"}')
+  git('init', '-q', '-b', 'main')
+  git('add', '-A')
+  git('commit', '-qm', 'one')
+  git('checkout', '-qb', 'work')
+  // Files containing "messy" need formatting; the ones containing "broken" have an error.
+  writeFileSync(
+    join(root, 'dart'),
+    `#!/usr/bin/env node
+const fs=require('node:fs'),a=process.argv.slice(2),read=f=>fs.readFileSync(f,'utf8')
+if(a[0]==='format')for(const f of a.slice(a.indexOf('--')+1)){if(read(f).includes('messy'))console.log('Changed '+f)}
+else if(read('lib/a.dart').includes('broken')){console.log('ERROR|X|Y|'+process.cwd()+'/lib/a.dart|1|1|1|Broken');process.exit(3)}
+`
+  )
+  writeFileSync(
+    join(root, 'flutter'),
+    `#!/usr/bin/env node
+const out=m=>console.log(JSON.stringify(m)),a=process.argv
+out({type:'suite',suite:{id:1,path:process.cwd()+'/test/a_test.dart'}});out({type:'testStart',test:{id:1,name:'t',suiteID:1,line:1}})
+out({type:'testDone',testID:1,result:'success'})
+require('node:fs').writeFileSync(a[a.indexOf('--coverage-path')+1],'SF:lib/a.dart\\nDA:1,1\\nDA:2,0\\nend_of_record\\nSF:lib/z.dart\\nDA:1,1\\nDA:2,1\\n')
+`
+  )
+  for (const file of ['dart', 'flutter']) chmodSync(join(root, file), 0o755)
+  const { ask, stop } = await editorWorker(path, { dartPath: join(root, 'dart'), flutterPath: join(root, 'flutter') })
+  const status = async () => {
+    const s = await ask('work', { op: 'status' })
+    return { ...s, by: Object.fromEntries(s.checks.map((c: any) => [c.id, c])) }
+  }
+  const check = async () => {
+    await ask('work', { op: 'check' })
+    await until(async () => !(await status()).running)
+    return status()
+  }
+  try {
+    let s = await status()
+    assert.equal(s.files, 0)
+    assert.deepEqual(s.checks.map((c: any) => [c.id, c.required, c.state]), [
+      ['format', true, 'unchecked'], ['analysis', true, 'unchecked'], ['tests', true, 'unchecked'], ['l10n', false, 'failed']
+    ])
+    write('lib/a.dart', "broken messy\npart 'a.g.dart';")
+    write('lib/new.dart', 'fine')
+    s = await check()
+    assert.deepEqual([s.by.format.state, s.by.format.count, s.by.format.extra], ['failed', 1, 2])
+    assert.deepEqual(s.by.analysis.items, [{ file: 'lib/a.dart', line: 1, text: 'Broken' }])
+    assert.deepEqual([s.by.tests.state, s.by.tests.extra], ['passed', 1])
+    assert.deepEqual([s.by.coverage.count, s.by.coverage.extra, s.by.coverage.required], [75, 50, false])
+    assert.deepEqual(s.by.generated.items, [{ file: 'lib/a.dart', text: 'a.g.dart' }])
+
+    write('lib/a.dart', 'fine')
+    s = await status()
+    assert.deepEqual([s.by.format.state, s.by.tests.state], ['outdated', 'outdated'])
+    assert.equal(s.by.generated, undefined)
+    await ask('work', { op: 'goal', goal: '80' })
+    s = await check()
+    assert.deepEqual([s.by.format.state, s.by.analysis.state, s.by.coverage.state, s.by.coverage.required], ['passed', 'passed', 'failed', true])
+    git('add', '-A')
+    git('commit', '-qm', 'two')
+    write('README.md', 'notes')
+    s = await status()
+    assert.equal(s.by.format.state, 'passed')
+    await ask('work', { op: 'goal', goal: '' })
+    assert.equal((await status()).by.coverage.required, false)
+    await assert.rejects(() => ask('work', { op: 'goal', goal: 'many' }))
+    write('lib/l10n/app_ko.arb', '{"@@locale":"ko","other":"x"}')
+    assert.deepEqual([(await status()).by.l10n.required, (await status()).by.l10n.count > 0], [true, true])
+  } finally {
+    await stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

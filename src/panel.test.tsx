@@ -369,3 +369,43 @@ test('puts the debugger controls first while the app is paused', async () => {
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.refusals, [])
 })
+
+test('shows which required checks are left and opens what needs work', async () => {
+  const calls: any[] = []
+  const check = (id: string, required: boolean, state: string, count = 0, extra = 0, items: object[] = []) =>
+    ({ id, required, state, count, extra, items, at: 1 })
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState({ project: { workspaceId: 'ws-1', workspaceName: 'a', workspacePath: '/repo/a', isFlutterProject: true, packageName: 'a', activeTerminalId: null, running: false } }),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'review.list': () => [{ pinned: true, resolved: false }, { pinned: true, resolved: true }],
+      'ide.request': (input: unknown) => {
+        const q = input as any
+        calls.push(q)
+        if (q.op !== 'status') return true
+        return {
+          base: 'origin/main', files: 3, goal: null, running: false,
+          checks: [
+            check('format', true, 'passed', 0, 2),
+            check('analysis', true, 'failed', 1, 0, [{ file: 'lib/a.dart', line: 7, text: 'Broken' }]),
+            check('tests', true, 'outdated', 0, 4),
+            check('coverage', false, 'passed', 75, 50)
+          ]
+        }
+      }
+    }
+  })
+  panel = await mount(panelModule, { host, locale: 'ko-KR' })
+  await panel.press({ label: '작업 현황' })
+  await new Promise((done) => setTimeout(done, 30))
+  assert.ok(JSON.stringify(panel.tree()).includes('필수 4개 중 1개 통과'))
+  assert.ok(panel.find({ text: '고정한 질문 1개' }))
+  assert.ok(panel.find({ text: '전체 75% · 변경한 파일 50%' }))
+  await panel.press({ text: /Broken/ })
+  assert.deepEqual([calls.at(-1).action, calls.at(-1).file, calls.at(-1).line], ['reveal', 'lib/a.dart', 6])
+  await panel.press({ text: '지금 확인' })
+  await new Promise((done) => setTimeout(done, 30))
+  assert.ok(calls.some((q) => q.action === 'work' && q.op === 'check'))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
