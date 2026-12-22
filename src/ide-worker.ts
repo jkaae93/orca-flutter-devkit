@@ -93,6 +93,9 @@ const methods = new Set([
   'codeAction',
   'foldingRange'
 ])
+/** Commands that only edit code, as the analysis server lists them in code actions. */
+const refactorings =
+  /^(?:refactor\.perform|dart\.edit\.(?:sortMembers|organizeImports|fixAll|codeAction\.apply)|dart\.refactor\.\w+)$/
 type Space = {
   browserWatches: Map<string, FSWatcher>
   root: string
@@ -104,7 +107,7 @@ type Space = {
   breaksReady?: boolean
   breaks: Map<string, Breakpoint[]>
   external: Set<string>
-  /** Dart files this plugin just asked Orca to open, with when each stops counting. */
+  /** Dart files this plugin opened or had bound, with when each stops counting. */
   opening: Map<string, number>
   history: {
     uri: string
@@ -544,6 +547,19 @@ export function registerIde(
       w.opening.delete(path)
       return { uri, location: location ?? null }
     }
+    /** Lets the editor offer an edit of several files for saved files. */
+    const preview = (edit: any, uri: string) => {
+      previews.delete(owner)
+      try {
+        const files = previewRename(w.root, edit, buffer)
+        if (!files.length) return
+        const id = randomUUID()
+        previews.set(owner, { id, root: w.root, uri, files })
+        edit.orcaPreview = id
+      } catch (error) {
+        edit.orcaNotice = String(error)
+      }
+    }
     switch (q.action) {
       case 'applyRename': {
         const preview = previews.get(owner)
@@ -664,8 +680,8 @@ export function registerIde(
       case 'bind':
         return bind(q.file)
       case 'autoBind': {
-        // The frame never learns its file's path, so bind without asking only when this plugin just
-        // opened the file and no other Dart file in the workspace has the same text.
+        // The frame never learns its file's path, so bind without asking only when this plugin
+        // opened or had bound the file and no other Dart file in the workspace has the same text.
         if (ctx.panel.surface !== 'editor' || typeof q.text !== 'string')
           throw Error('Editor required')
         const now = Date.now()
@@ -683,6 +699,9 @@ export function registerIde(
         if (d) {
           d.lang.close(d.uri, owner)
           owners.delete(owner)
+          // Orca recreates the frame when its tab is shown again; that frame may bind by itself too.
+          if (existsSync(fileURLToPath(d.uri)))
+            d.w.opening.set(fileURLToPath(d.uri), Date.now() + 3600000)
         }
         return true
       }
@@ -715,20 +734,16 @@ export function registerIde(
             )
               w.external.add(target)
           }
-        if (q.method === 'rename' && result) {
-          previews.delete(owner)
-          try {
-            const files = previewRename(w.root, result, buffer)
-            if (files.length) {
-              const id = randomUUID()
-              previews.set(owner, { id, root: w.root, uri, files })
-              result.orcaPreview = id
-            }
-          } catch (error) {
-            result.orcaNotice = String(error)
-          }
-        }
+        if (q.method === 'rename' && result) preview(result, uri)
         return result
+      }
+      case 'command': {
+        const { lang, uri } = live()
+        if (typeof q.command !== 'string' || !refactorings.test(q.command) || !Array.isArray(q.args))
+          throw Error('Unknown refactoring')
+        const edit = await lang.command(uri, owner, q.version, q.command, q.args)
+        if (edit) preview(edit, uri)
+        return edit
       }
       case 'diagnostics': {
         const { lang, uri } = live()

@@ -304,11 +304,21 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
     assert.equal(bound.location.line, 3)
     assert.deepEqual(service.activeFiles('w'), ['one.dart'])
 
-    // One open binds one editor.
+    // One open binds one editor; the frame Orca recreates for that tab may bind again.
+    assert.equal(await autoBind(texts['one.dart']), null)
+    await ask('close')
+    assert.equal(await autoBind(texts['one.dart'] + 'x'), null)
+    assert.equal((await autoBind(texts['one.dart'])).file, 'one.dart')
+    writeFileSync(join(path, 'one.dart'), 'class Two {}')
     await ask('close')
     assert.equal(await autoBind(texts['one.dart']), null)
+    writeFileSync(join(path, 'one.dart'), texts['one.dart'])
+    assert.equal((await autoBind(texts['one.dart'])).file, 'one.dart')
 
     // An open that Orca refused leaves nothing to bind.
+    rmSync(join(path, 'one.dart'))
+    await ask('close')
+    writeFileSync(join(path, 'one.dart'), texts['one.dart'])
     opens = false
     await assert.rejects(() => ask('reveal', { file: 'one.dart' }))
     assert.equal(await autoBind(texts['one.dart']), null)
@@ -355,6 +365,48 @@ process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
     assert.equal(await label(), 'Row')
     lang.close(uri, 'one')
     assert.equal(lang.closingLabels.has(uri), false)
+  } finally {
+    lang.stop()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('runs a refactoring command and hands its edit to the editor without applying it', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-command-')))
+  const dart = join(root, 'dart')
+  // Asks the client to apply an edit named after the command, then answers the command.
+  writeFileSync(
+    dart,
+    `#!/usr/bin/env node
+let b=Buffer.alloc(0)
+const tx=m=>{const s=JSON.stringify({jsonrpc:'2.0',...m});process.stdout.write('Content-Length: '+Buffer.byteLength(s)+'\\r\\n\\r\\n'+s)}
+process.stdin.on('data',d=>{b=Buffer.concat([b,d]);for(;;){
+  const i=b.indexOf('\\r\\n\\r\\n');if(i<0)return
+  const n=+/Content-Length: (\\d+)/i.exec(b.slice(0,i))[1];if(b.length<i+4+n)return
+  const m=JSON.parse(b.slice(i+4,i+4+n));b=b.slice(i+4+n)
+  if(m.method==='workspace/executeCommand'){
+    if(m.params.arguments[0])tx({id:900+m.id,method:'workspace/applyEdit',params:{edit:{changes:{[m.params.arguments[0]]:[]}}}})
+    setTimeout(()=>tx({id:m.id,result:null}),20)
+  }else if(m.method&&m.id!=null)tx({id:m.id,result:{capabilities:{}}})
+}})
+`
+  )
+  chmodSync(dart, 0o755)
+  const lang = new LanguageWorkspace(root, dart, () => {})
+  const uri = pathToFileURL(join(root, 'a.dart')).href
+  const run = (arg: string | null, version = 1) =>
+    lang.command(uri, 'one', version, 'refactor.perform', [arg])
+  try {
+    await lang.sync(uri, 'one', 'a', 1)
+    // Two at once must not swap edits, and one without an edit must not get an earlier one.
+    const [a, b, none] = await Promise.all([run('a'), run('b'), run(null)])
+    assert.deepEqual(a, { changes: { a: [] } })
+    assert.deepEqual(b, { changes: { b: [] } })
+    assert.equal(none, null)
+    const stale = run('c')
+    await lang.sync(uri, 'one', 'changed', 2)
+    await assert.rejects(() => stale, /Document changed/)
+    assert.deepEqual(await run('d', 2), { changes: { d: [] } })
   } finally {
     lang.stop()
     rmSync(root, { recursive: true, force: true })

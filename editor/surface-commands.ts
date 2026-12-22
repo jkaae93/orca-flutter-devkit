@@ -63,3 +63,16 @@ export function foldSpan(doc: Text, range: FoldRange) {
   if (last.text[end - 1] === '}' && indent(last.text) === end - 1 && end - 1 <= indent(first.text)) end--
   return { from: first.to, to: last.from + end }
 }
+
+/** Identifiers that `edits` introduce in more than one place: a refactoring's placeholder name. */
+export function placeholderName(base: string, inserted: readonly string[]) {
+  const known = new Set(base.match(/[A-Za-z_]\w*/g))
+  const seen = new Set<string>()
+  for (const text of inserted)
+    for (const word of new Set(text.match(/[A-Za-z_]\w*/g))) {
+      if (known.has(word)) continue
+      if (seen.has(word)) return word
+      seen.add(word)
+    }
+  return null
+}

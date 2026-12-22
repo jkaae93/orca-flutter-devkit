@@ -3,6 +3,7 @@ import {
   Annotation,
   Compartment,
   Decoration,
+  EditorSelection,
   EditorState,
   EditorView,
   GutterMarker,
@@ -432,6 +433,20 @@ export class CodeSurface {
       annotations: isolateHistory.of('full'),
       scrollIntoView: true
     })
+  }
+  /** Selects every place `word` stands alone, starting from the one nearest the cursor. */
+  selectWord(word: string) {
+    const at = this.selectionStart
+    const ranges = [...this.value.matchAll(new RegExp('(?<![\\w$])' + word + '(?![\\w$])', 'g'))].map(
+      (match) => EditorSelection.range(match.index, match.index + word.length)
+    )
+    if (!ranges.length) return
+    const main = ranges.reduce(
+      (best, range, i) => (Math.abs(range.from - at) < Math.abs(ranges[best].from - at) ? i : best),
+      0
+    )
+    this.view.dispatch({ selection: EditorSelection.create(ranges, main), scrollIntoView: true })
+    this.view.focus()
   }
   /** Turns the document into `text` in one undo step, editing only the span that differs. */
   replaceAll(text: string) {

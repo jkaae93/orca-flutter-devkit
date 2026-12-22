@@ -8,6 +8,7 @@ import {
   type Pos
 } from './ide-client'
 import type { CodeSurface, SurfaceDiagnostic } from './surface'
+import { placeholderName } from './surface-commands'
 
 export function languageEditor(editor: CodeSurface) {
   const request = client(),
@@ -347,17 +348,111 @@ export function languageEditor(editor: CodeSurface) {
       ) ?? sorted[0]
     goto(d.range.start, d.range.end)
   })
-  function editResult(edit: any, base: string, label: string) {
-    if (!edit) {
-      status.textContent = 'No edit'
-      return
-    }
+  function changesOf(edit: any) {
     const changes = Object.entries(edit.changes ?? {}).map(([uri, edits]) => ({
       uri,
       edits: edits as any[]
     }))
     for (const d of edit.documentChanges ?? [])
       changes.push({ uri: d.textDocument?.uri, edits: d.edits ?? [] })
+    return changes
+  }
+  function applyEdits(list: any[], base: string) {
+    let next = base,
+      limit = base.length
+    const edits = list
+      .map((e, i) => ({
+        i,
+        a: offset(base, e.range.start),
+        b: offset(base, e.range.end),
+        s: e.newText
+      }))
+      // Edits at the same place keep their order, so they are applied back to front.
+      .sort((x, y) => y.a - x.a || y.i - x.i)
+    for (const e of edits) {
+      if (e.b > limit || e.b < e.a) throw Error('Overlapping edits')
+      next = next.slice(0, e.a) + e.s + next.slice(e.b)
+      limit = e.a
+    }
+    editor.replaceAll(next)
+  }
+  const actionNames: Record<string, string> = {
+    'Extract Widget': '위젯 추출',
+    'Extract Method': '메서드 추출',
+    'Extract Local Variable': '지역 변수 추출',
+    'Convert to StatefulWidget': 'StatefulWidget으로 변환',
+    'Convert to StatelessWidget': 'StatelessWidget으로 변환',
+    'Remove this widget': '이 위젯 제거',
+    'Swap with parent': '부모 위젯과 교체',
+    'Swap with child': '자식 위젯과 교체',
+    'Move widget up': '위젯을 위로 이동',
+    'Move widget down': '위젯을 아래로 이동',
+    'Organize Imports': 'import 정리',
+    'Sort Members': '멤버 정렬',
+    'Fix All': '모두 수정'
+  }
+  /** Fixes and refactorings at the cursor, fixes first. `run` applies one and returns what it did. */
+  async function codeActions() {
+    const base = editor.value
+    const list = await query('codeAction', {
+      range: {
+        start: position(base, editor.selectionStart),
+        end: position(base, editor.selectionEnd)
+      },
+      context: { diagnostics }
+    })
+    const rank = (kind = '') => ['quickfix', 'refactor', 'source'].indexOf(kind.split('.')[0])
+    const usable = ((list ?? []) as any[]).filter(
+      (a) => !a.edit || changesOf(a.edit).every((c) => c.uri?.endsWith('.dart'))
+    )
+    return usable
+      .map((action, i) => ({ action, i }))
+      .sort((a, b) => rank(a.action.kind) - rank(b.action.kind) || a.i - b.i)
+      .map(({ action }) => {
+        const title: string = korean ? (actionNames[action.title] ?? action.title) : action.title
+        return {
+          title,
+          kind: String(action.kind ?? '').split('.')[0],
+          async run() {
+            const unchanged = () => {
+              if (editor.value !== base) throw Error('Document changed')
+            }
+            unchanged()
+            // A bare command carries its name as a string; a code action wraps the command.
+            const command = typeof action.command === 'string' ? action : action.command
+            const edit =
+              action.edit ??
+              (await request('command', {
+                command: command.command,
+                args: command.arguments ?? [],
+                version
+              }))
+            unchanged()
+            const changes = edit ? changesOf(edit) : []
+            if (!changes.some((c) => c.edits.length)) return korean ? '바꿀 내용이 없습니다' : 'Nothing to change'
+            if (changes.length > 1 || changes[0].uri !== uri) {
+              results.replaceChildren()
+              editResult(edit, base, title)
+              bar.open = true
+              return korean ? '여러 파일이 바뀝니다. 미리보기를 확인하세요' : 'Several files change. Check the preview'
+            }
+            applyEdits(changes[0].edits, base)
+            const name = placeholderName(base, changes[0].edits.map((e) => e.newText))
+            if (name && /^Extract/.test(action.title)) {
+              editor.selectWord(name)
+              return title + (korean ? ' · 이름을 입력하세요' : ' · type a name')
+            }
+            return title
+          }
+        }
+      })
+  }
+  function editResult(edit: any, base: string, label: string) {
+    if (!edit) {
+      status.textContent = 'No edit'
+      return
+    }
+    const changes = changesOf(edit)
     const editVersion = version,
       editUri = uri
     const local = changes.length === 1 && changes[0].uri === uri
@@ -408,21 +503,7 @@ export function languageEditor(editor: CodeSurface) {
             editUri !== uri
           )
             throw Error('Document changed')
-          let next = base,
-            limit = base.length
-          const edits = changes[0].edits
-            .map((e) => ({
-              a: offset(base, e.range.start),
-              b: offset(base, e.range.end),
-              s: e.newText
-            }))
-            .sort((x, y) => y.a - x.a)
-          for (const e of edits) {
-            if (e.b > limit || e.b < e.a) throw Error('Overlapping edits')
-            next = next.slice(0, e.a) + e.s + next.slice(e.b)
-            limit = e.a
-          }
-          editor.replaceAll(next)
+          applyEdits(changes[0].edits, base)
           out.remove()
         },
         error
@@ -546,6 +627,7 @@ export function languageEditor(editor: CodeSurface) {
       return !!uri
     },
     changed,
+    codeActions,
     navigate,
     query
   }

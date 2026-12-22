@@ -6,6 +6,8 @@ import type { AnalyzeIssue } from './protocol'
 export class LanguageWorkspace {
   private peer?: SdkPeer
   private ready?: Promise<void>
+  private commandEdit: any = null
+  private commands: Promise<unknown> = Promise.resolve()
   readonly docs = new Map<
     string,
     { owner: string; text: string; version: number }
@@ -44,6 +46,12 @@ export class LanguageWorkspace {
             this.closingLabels.clear()
             this.changed()
           }
+        },
+        (method, params) => {
+          if (method !== 'workspace/applyEdit') return
+          // Never applied here: the editor that ran the command puts it in its buffer.
+          this.commandEdit = params.edit
+          return { applied: true }
         }
       )
       this.peer = peer
@@ -54,7 +62,7 @@ export class LanguageWorkspace {
           initializationOptions: { closingLabels: true },
           capabilities: {
             general: { positionEncodings: ['utf-16'] },
-            workspace: { workspaceEdit: { documentChanges: true } },
+            workspace: { applyEdit: true, workspaceEdit: { documentChanges: true } },
             textDocument: {
               documentSymbol: { hierarchicalDocumentSymbolSupport: true },
               publishDiagnostics: { versionSupport: true },
@@ -157,6 +165,24 @@ export class LanguageWorkspace {
     })
     validate()
     return result
+  }
+  /** Runs a refactoring command and returns the edit it asks for, without applying it. */
+  async command(uri: string, owner: string, version: number, command: string, args: unknown[]) {
+    const current = () => {
+      const doc = this.docs.get(uri)
+      if (doc?.owner !== owner || doc.version !== version) throw Error('Document changed')
+    }
+    // One at a time: an edit names its document but not the command it came from.
+    const task = this.commands.catch(() => {}).then(async () => {
+      current()
+      const peer = await this.connect()
+      this.commandEdit = null
+      await peer.request('workspace/executeCommand', { command, arguments: args })
+      current()
+      return this.commandEdit
+    })
+    this.commands = task
+    return task
   }
   issues(): AnalyzeIssue[] {
     return [...this.diagnostics].flatMap(([uri, list]) =>

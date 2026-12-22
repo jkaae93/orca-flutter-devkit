@@ -156,7 +156,8 @@ async function main(): Promise<void> {
   let suggestItems: CompletionItem[] = []
   let suggestIndex = 0
   let suggestOpen = false
-  let suggestMode: 'complete' | 'wrap' = 'complete'
+  let suggestMode: 'complete' | 'wrap' | 'actions' = 'complete'
+  let codeActions: Awaited<ReturnType<typeof language.codeActions>> = []
   let suggestTimer: number | undefined
   let suggestSeq = 0
 
@@ -231,6 +232,29 @@ async function main(): Promise<void> {
       edits: { start: number; end: number; text: string; primary: boolean }[]
     }
   >()
+  function wrapWith(action: WrapAction): string {
+    let start = editor.selectionStart
+    let end = editor.selectionEnd
+    if (start === end) {
+      const lineStart = editor.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1
+      const lineEndIdx = editor.value.indexOf('\n', start)
+      const lineEnd = lineEndIdx === -1 ? editor.value.length : lineEndIdx
+      const rawLine = editor.value.slice(lineStart, lineEnd)
+      const leadSpaces = rawLine.match(/^(\s*)/)?.[1].length ?? 0
+      start = lineStart + leadSpaces
+      end = lineEnd
+    }
+    const lineStart = editor.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1
+    const indent = editor.value.slice(lineStart, start).match(/^(\s*)/)?.[1] ?? ''
+    let expr = editor.value.slice(start, end).trim()
+    const hadTrailingComma = expr.endsWith(',')
+    if (hadTrailingComma) expr = expr.slice(0, -1).trimEnd()
+    const wrapped = action.wrap(expr || 'const SizedBox.shrink()', indent) + (hadTrailingComma ? ',' : '')
+    editor.replace(start, end, wrapped)
+    editor.setSelectionRange(start, start + wrapped.length)
+    return action.label
+  }
+
   function acceptSuggestion(index: number): void {
     const item = suggestItems[index]
     if (!item || editor.readOnly) {
@@ -260,33 +284,16 @@ async function main(): Promise<void> {
       editor.setSelectionRange(caret, caret)
       return
     }
+    if (suggestMode === 'actions') {
+      const action = codeActions[index]
+      closeSuggest()
+      void action?.run().then(showToast, (e) => showToast(String(e), 'warn'))
+      return
+    }
     if (suggestMode === 'wrap') {
       const action = WRAP_ACTIONS[index]
-      if (!action) {
-        closeSuggest()
-        return
-      }
-      let start = editor.selectionStart
-      let end = editor.selectionEnd
-      if (start === end) {
-        const lineStart = editor.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1
-        const lineEndIdx = editor.value.indexOf('\n', start)
-        const lineEnd = lineEndIdx === -1 ? editor.value.length : lineEndIdx
-        const rawLine = editor.value.slice(lineStart, lineEnd)
-        const leadSpaces = rawLine.match(/^(\s*)/)?.[1].length ?? 0
-        start = lineStart + leadSpaces
-        end = lineEnd
-      }
-      const lineStart = editor.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1
-      const indent = editor.value.slice(lineStart, start).match(/^(\s*)/)?.[1] ?? ''
-      let expr = editor.value.slice(start, end).trim()
-      const hadTrailingComma = expr.endsWith(',')
-      if (hadTrailingComma) expr = expr.slice(0, -1).trimEnd()
-      const wrapped = action.wrap(expr || 'const SizedBox.shrink()', indent) + (hadTrailingComma ? ',' : '')
-      editor.replace(start, end, wrapped)
-      editor.setSelectionRange(start, start + wrapped.length)
       closeSuggest()
-      showToast(action.label)
+      if (action) showToast(wrapWith(action))
       return
     }
 
@@ -398,6 +405,45 @@ async function main(): Promise<void> {
     }
   }
 
+  /** The SDK's fixes and refactorings, or the built-in wrappers while no file is bound. */
+  async function showActions(): Promise<void> {
+    const seq = ++suggestSeq
+    window.clearTimeout(suggestTimer)
+    codeActions = []
+    if (language.bound) {
+      const { value, selectionStart } = editor
+      try {
+        codeActions = await language.codeActions()
+        // The SDK knows no Expanded or BlocBuilder; offer ours where it offers to wrap at all.
+        if (codeActions.some((a) => a.title.startsWith('Wrap with ')))
+          for (const wrap of WRAP_ACTIONS)
+            if (!codeActions.some((a) => a.title === wrap.label))
+              codeActions.push({ title: wrap.label, kind: 'refactor', run: async () => wrapWith(wrap) })
+      } catch {
+        /* The wrappers below still work while the SDK starts. */
+      }
+      if (seq !== suggestSeq || value !== editor.value || selectionStart !== editor.selectionStart) return
+    }
+    suggestMode = codeActions.length ? 'actions' : 'wrap'
+    suggestItems = codeActions.length
+      ? codeActions.map((a) => ({
+          label: a.title,
+          insertText: '',
+          kind: a.kind === 'quickfix' ? 'function' : 'snippet',
+          detail: a.kind,
+          replaceLength: 0
+        }))
+      : WRAP_ACTIONS.map((a) => ({
+          label: a.label,
+          insertText: a.label,
+          kind: 'snippet',
+          detail: a.detail,
+          replaceLength: 0
+        }))
+    suggestIndex = 0
+    renderSuggest()
+  }
+
   function scheduleSuggest(delayMs = 85): void {
     if (suggestTimer !== undefined) window.clearTimeout(suggestTimer)
     suggestTimer = window.setTimeout(() => {
@@ -506,17 +552,7 @@ async function main(): Promise<void> {
     if (e.isComposing || e.keyCode === 229) return
     if ((isMac ? e.metaKey : e.ctrlKey) && e.key === '.') {
       e.preventDefault()
-      if (editor.readOnly) return
-      suggestMode = 'wrap'
-      suggestItems = WRAP_ACTIONS.map((a) => ({
-        label: a.label,
-        insertText: a.label,
-        kind: 'snippet',
-        detail: a.detail,
-        replaceLength: 0
-      }))
-      suggestIndex = 0
-      renderSuggest()
+      if (!editor.readOnly) void showActions()
       return
     }
 

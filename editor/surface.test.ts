@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { EditorState } from './vendor/codemirror.js'
-import { changedSpan, foldSpan, newline, tab } from './surface-commands'
+import { changedSpan, foldSpan, newline, placeholderName, tab } from './surface-commands'
 
 function press(command: typeof newline, text: string) {
   const at = text.indexOf('|')
@@ -54,4 +54,14 @@ test('folding hides a block up to its own closing bracket', () => {
   )
   assert.equal(fold('f() { g(); }', 0, 0, 12), null)
   assert.equal(fold('f() {\n}', 0, 5, 1), null)
+})
+
+test('finds the name a refactoring made up so it can be typed over everywhere', () => {
+  const base = 'return Column(children: [Text(a)]);'
+  assert.equal(
+    placeholderName(base, ['NewWidget()', 'class NewWidget extends StatelessWidget { Column( }']),
+    'NewWidget'
+  )
+  assert.equal(placeholderName(base, ['var column = Column(', 'column']), 'column')
+  assert.equal(placeholderName(base, ['Center(child: ', ')']), null)
 })

@@ -25,7 +25,11 @@ export interface EditorSelection {
   main: SelectionRange
   ranges: readonly SelectionRange[]
 }
-export const EditorSelection: { cursor(pos: number): SelectionRange }
+export const EditorSelection: {
+  cursor(pos: number): SelectionRange
+  range(anchor: number, head: number): SelectionRange
+  create(ranges: readonly SelectionRange[], main?: number): EditorSelection
+}
 export interface EditorState {
   doc: Text
   selection: EditorSelection
