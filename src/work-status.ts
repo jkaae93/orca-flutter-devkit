@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { parseAnalyzeOutput, spawnCli } from './flutter-cli'
 import { scanWorkspaceArbFiles } from './dart-index'
 import { scanOpenSpec } from './workspace-tools'
+import { planProgress, type PlanRow } from './agent-progress'
 import type { TestRun } from './ide-session'
 
 export type WorkItem = { text: string; file?: string; line?: number }
@@ -25,6 +26,8 @@ export type WorkStatus = {
   goal: number | null
   running: boolean
   checks: WorkCheck[]
+  /** Checklists in the Markdown files this branch changed. */
+  plans: PlanRow[]
 }
 type Result = Pick<WorkCheck, 'state' | 'count' | 'extra' | 'items'> & { print: string; at: number }
 type Tools = {
@@ -144,7 +147,7 @@ export class WorkChecks {
       if (goal !== null && c.state === 'passed' && c.count < goal) c.state = 'failed'
       checks.push(c)
     }
-    return { base, files: files.length, goal, running: !!this.busy, checks }
+    return { base, files: files.length, goal, running: !!this.busy, checks, plans: planProgress(this.root, files) }
   }
 
   /** The generated parts are older than their sources but were built again or need no build. */

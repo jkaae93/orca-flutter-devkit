@@ -25,6 +25,7 @@ import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { LanguageWorkspace } from './ide-language'
 import { registerIde } from './ide-worker'
+import { agentProgress, planProgress } from './agent-progress'
 import { SdkPeer } from './sdk-peer'
 
 async function until(check: () => boolean | Promise<boolean>) {
@@ -937,4 +938,64 @@ test('replaces in the project through the worker and refuses an old preview', as
     await worker.deactivate()
     rmSync(path, { recursive: true, force: true })
   }
+})
+
+test('agent progress shows this project only, puts what is stuck first and counts what is known', async () => {
+  const now = Date.parse('2026-01-10T00:00:00Z'),
+    hour = 3600000
+  const agent = (id: string, status: string, ago: number, extra = {}) => ({
+    orcaSessionId: id, state: status, stateStartedAt: now - ago * hour, activity: { listed: true, status, title: id }, ...extra
+  })
+  const task = (id: string, status: string, completed_at: string | null = null) => ({ id, status, completed_at, display_name: id })
+  const worker = (runId: string, id: string) => ({ runId, projection: { workspace: { id } } })
+  const answers: Record<string, unknown> = {
+    'worktree ps': {
+      worktrees: [
+        { worktreeId: 'w', identity: { key: 'k' }, repoId: 'r', path: '/p', agents: [
+          agent('old', 'done', 48), agent('fresh', 'done', 1),
+          agent('busy', 'working', 2, {
+            toolName: 'Bash', toolInput: 'curl -H "token: abcdef123"',
+            children: [
+              { kind: 'command', state: 'working', membership: 'live' }, { kind: 'agent', state: 'working', membership: 'live' },
+              { kind: 'agent', state: 'done', membership: 'live' }
+            ]
+          })
+        ] },
+        { worktreeId: 'w2', repoId: 'r', path: '/p2', displayName: 'side', agents: [agent('asks', 'blocked', 3)] },
+        { worktreeId: 'x', repoId: 'other', path: '/x', agents: [agent('foreign', 'working', 1)] }
+      ]
+    },
+    'orchestration worker-list': { workers: [worker('done', 'w'), worker('live', 'w2'), worker('past', 'w'), worker('foreign', 'x')] },
+    'orchestration run-list': { runs: ['done', 'live', 'past', 'foreign'].map((id) => ({ id, objective: id, legacy: 0 })) },
+    'task-list done': { tasks: [task('t', 'completed', '2026-01-09T20:00:00Z')] },
+    'task-list past': { tasks: [task('t', 'completed', '2026-01-01T00:00:00Z')] },
+    'task-list live': { tasks: [task('a', 'completed', '2026-01-01T00:00:00Z'), task('b', 'blocked'), task('c', 'blocked'), task('d', 'dispatched')] },
+    'gate-list live': { gates: [{ task_id: 'b', question: 'Which one?' }] }
+  }
+  const asked: string[] = []
+  const run = async (_: string, args: string[]) => {
+    const at = args.indexOf('--run')
+    const key = at > 0 ? args[1] + ' ' + args[at + 1] : args.slice(0, 2).join(' ')
+    asked.push(key)
+    return { code: 0, stderr: '', timedOut: false, stdout: JSON.stringify({ result: answers[key] ?? { gates: [] } }) }
+  }
+  const { agents, runs } = await agentProgress('/moved', 'identity:k', run, now)
+  assert.deepEqual(agents.map((a) => [a.id, a.state, a.workspace]), [['asks', 'waiting', 'side'], ['busy', 'working', ''], ['fresh', 'done', '']])
+  assert.deepEqual([agents[1].commands, agents[1].helpers], [1, 1])
+  assert.ok(!agents[1].detail.includes('abcdef123'))
+  assert.deepEqual(runs.map((r) => [r.id, r.done, r.total, r.running]), [['live', 1, 4, 1], ['done', 1, 1, 0]])
+  assert.deepEqual(runs[0].stuck, [{ text: 'Which one?', state: 'decision' }, { text: 'c', state: 'blocked' }])
+  assert.ok(!asked.includes('task-list foreign'))
+  await assert.rejects(
+    agentProgress('/p', 'w', async () => ({ code: 1, stdout: '', stderr: 'Orca is not running', timedOut: false })),
+    /not running/
+  )
+})
+
+test('checklists are counted outside code blocks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orca-plan-'))
+  writeFileSync(join(root, 'plan.md'), '- [x] a\n  * [ ] b\n1. [X] c\n- [link](x)\n```md\n- [ ] sample\n```\n> - [ ] d\n')
+  writeFileSync(join(root, 'none.md'), 'text')
+  assert.deepEqual(planProgress(root, ['plan.md', 'none.md', 'gone.md', 'a.dart']), [{ file: 'plan.md', done: 2, total: 4 }])
+  rmSync(root, { recursive: true })
 })

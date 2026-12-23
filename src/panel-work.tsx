@@ -20,6 +20,7 @@ import {
 import { ide, review, scopeKey } from './panel-tools'
 import type { WorkCheck, WorkStatus } from './work-status'
 import type { PullRequest } from './team'
+import type { AgentProgress, AgentRow, PlanRow } from './agent-progress'
 
 const blank = () => ({
   scope: '',
@@ -32,6 +33,8 @@ const blank = () => ({
   issues: { branch: '', keys: [] as string[], urls: [] as string[] },
   issue: '',
   summary: '',
+  agents: null as AgentProgress | null,
+  agentsError: '',
   error: ''
 })
 const model = atom('flutter.work', blank())
@@ -67,11 +70,31 @@ export async function refreshWork() {
     loading = false
   }
 }
+let asked = { scope: '', at: 0 },
+  asking = false
+/** Asks Orca, which starts a few short commands, so not on every refresh. */
+export async function refreshAgents() {
+  const scope = scopeKey()
+  if (asking || !scope || (asked.scope === scope && Date.now() - asked.at < 10000)) return
+  asking = true
+  try {
+    const agents = (await ide('agents')) as AgentProgress
+    if (scopeKey() === scope && read(model).scope === scope) patch({ agents, agentsError: '' })
+  } catch (e) {
+    if (scopeKey() === scope && read(model).scope === scope) patch({ agents: null, agentsError: String(e) })
+  } finally {
+    asked = { scope, at: Date.now() }
+    asking = false
+  }
+}
 export function setupWork(ctx: PanelContext, active: () => boolean) {
   let timer: ReturnType<typeof setTimeout>
   const tick = async () => {
     if (ctx.signal.aborted) return
-    if (active() && read(ctx.visible)) await refreshWork()
+    if (active() && read(ctx.visible)) {
+      await refreshWork()
+      void refreshAgents()
+    }
     if (!ctx.signal.aborted) timer = setTimeout(tick, read(model).status?.running ? 1200 : 4000)
   }
   timer = setTimeout(tick, 1000)
@@ -228,6 +251,121 @@ export function workSummary(
   return lines.join('\n')
 }
 
+const toolNames: Record<string, [string, string]> = {
+  Bash: ['Running a command', '명령 실행'],
+  Edit: ['Editing files', '파일 수정'],
+  Write: ['Editing files', '파일 수정'],
+  Read: ['Reading files', '파일 읽기'],
+  Grep: ['Searching', '검색'],
+  Glob: ['Searching', '검색'],
+  Agent: ['Working with a helper agent', '하위 에이전트 실행'],
+  Task: ['Working with a helper agent', '하위 에이전트 실행'],
+  WebFetch: ['Reading the web', '웹 조회'],
+  WebSearch: ['Reading the web', '웹 조회']
+}
+const agentStates = {
+  waiting: { tone: 'warning', label: ['Needs you', '응답 필요'] },
+  working: { tone: 'accent', label: ['Working', '작업 중'] },
+  done: { tone: 'neutral', label: ['Done', '완료'] }
+} as const
+const stuckStates = {
+  decision: { tone: 'warning', label: ['Needs a decision', '결정 필요'] },
+  blocked: { tone: 'warning', label: ['Blocked', '막힘'] },
+  failed: { tone: 'danger', label: ['Failed', '실패'] }
+} as const
+
+function elapsed(ms: number, ko: boolean) {
+  const minutes = Math.max(0, Math.floor(ms / 60000))
+  if (minutes < 1) return ko ? '1분 미만' : 'under a minute'
+  if (minutes < 60) return ko ? `${minutes}분` : `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  return hours < 24 ? (ko ? `${hours}시간` : `${hours} h`) : ko ? `${Math.floor(hours / 24)}일` : `${Math.floor(hours / 24)} d`
+}
+export function agentLine(a: AgentRow, now: number, ko: boolean) {
+  const time = a.since ? elapsed(now - a.since, ko) : ''
+  return [
+    a.workspace,
+    time && (a.state === 'done' ? (ko ? time + ' 전' : time + ' ago') : ko ? time + '째' : 'for ' + time),
+    a.helpers && (ko ? `하위 에이전트 ${a.helpers}개 실행 중` : `${a.helpers} helper agents running`),
+    a.commands && (ko ? `백그라운드 명령 ${a.commands}개 실행 중` : `${a.commands} background commands running`)
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+function progressCard(agents: AgentProgress | null, error: string, plans: PlanRow[], ko: boolean) {
+  const t = (en: string, kr: string) => (ko ? kr : en)
+  const count = (key: string, title: string, from: string, done: number, total: number) => (
+    <Stack key={key} gap="xs">
+      <Text weight="medium">{title}</Text>
+      <Text size="sm" muted>
+        {total
+          ? from + t(`: ${done} of ${total} done`, ` ${total}개 중 ${done}개 완료`)
+          : t('No tasks yet', '아직 작업이 없습니다')}
+      </Text>
+    </Stack>
+  )
+  return (
+    <Card
+      title={t('Agent progress', '에이전트 진행 상황')}
+      description={t(
+        'Read from Orca and from the checklists changed on this branch.',
+        'Orca의 상태와 이 브랜치에서 변경한 체크리스트를 자동으로 읽습니다.'
+      )}
+    >
+      <Stack gap="sm">
+        {error ? (
+          <Text size="sm" muted>
+            {t('Could not read agents: ', '에이전트 상태를 읽지 못했습니다: ') + error}
+          </Text>
+        ) : !agents ? (
+          <Text size="sm" muted>
+            {t('Reading agents…', '에이전트를 확인하고 있습니다')}
+          </Text>
+        ) : null}
+        {agents?.runs.flatMap((r) =>
+          r.stuck.map((s, i) => (
+            <Row key={r.id + i} gap="xs" align="center" wrap>
+              <Badge tone={stuckStates[s.state].tone}>{stuckStates[s.state].label[ko ? 1 : 0]}</Badge>
+              <Text size="sm">{s.text}</Text>
+            </Row>
+          ))
+        )}
+        {agents?.agents.map((a) => {
+          const tool = toolNames[a.tool]?.[ko ? 1 : 0] ?? a.tool
+          return (
+            <Stack key={a.id} gap="xs">
+              <Row gap="xs" align="center" wrap>
+                <Badge tone={agentStates[a.state].tone}>{agentStates[a.state].label[ko ? 1 : 0]}</Badge>
+                <Text weight="medium">{a.title}</Text>
+              </Row>
+              <Text size="sm" muted>
+                {agentLine(a, Date.now(), ko)}
+              </Text>
+              {tool ? (
+                <Text size="xs" muted>
+                  {t('Now: ', '지금: ') + tool + (a.detail ? ' · ' + a.detail : '')}
+                </Text>
+              ) : null}
+            </Stack>
+          )
+        })}
+        {agents && !agents.agents.length ? (
+          <Text size="sm" muted>
+            {t('No agent worked here in the last day', '최근 하루 동안 이 프로젝트에서 작업한 에이전트가 없습니다')}
+          </Text>
+        ) : null}
+        {agents?.runs.map((r) => count(r.id, r.title, t('Orca tasks', '오케스트레이션 작업'), r.done, r.total))}
+        {plans.slice(0, 8).map((p) => count(p.file, p.file, t('Checklist', '체크리스트'), p.done, p.total))}
+        {plans.length > 8 ? (
+          <Text size="xs" muted>
+            {t(`${plans.length - 8} more checklists`, `외 체크리스트 ${plans.length - 8}개`)}
+          </Text>
+        ) : null}
+      </Stack>
+    </Card>
+  )
+}
+
 export function workContent(ko: boolean) {
   const m = read(model)
   const t = (en: string, kr: string) => (ko ? kr : en)
@@ -333,6 +471,7 @@ export function workContent(ko: boolean) {
           )}
         </Row>
       </Card>
+      {progressCard(m.agents, m.agentsError, status.plans, ko)}
       <Card title={t('Required', '필수')}>
         <Stack gap="sm">{required.map(card)}</Stack>
       </Card>

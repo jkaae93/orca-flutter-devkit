@@ -384,6 +384,14 @@ test('shows which required checks are left and opens what needs work', async () 
         calls.push(q)
         if (q.action === 'issues')
           return { branch: 'feat/abc-12', keys: ['ABC-12'], urls: ['https://issues.example/ABC-12'] }
+        if (q.action === 'agents')
+          return {
+            agents: [
+              { id: 'a', title: 'Fix login', state: 'working', since: Date.now() - 12 * 60000, workspace: 'feat/x',
+                tool: 'Bash', detail: 'flutter test', commands: 0, helpers: 2 }
+            ],
+            runs: [{ id: 'r', title: 'Release', done: 3, total: 5, running: 1, stuck: [{ text: 'Which API?', state: 'decision' }] }]
+          }
         if (q.action === 'pullRequest')
           return {
             number: 7, title: 'Login', url: 'https://example/pull/7', state: 'OPEN', draft: false,
@@ -398,7 +406,8 @@ test('shows which required checks are left and opens what needs work', async () 
             check('analysis', true, 'failed', 1, 0, [{ file: 'lib/a.dart', line: 7, text: 'Broken' }]),
             check('tests', true, 'outdated', 0, 4),
             check('coverage', false, 'passed', 75, 50)
-          ]
+          ],
+          plans: [{ file: 'docs/plan.md', done: 7, total: 12 }]
         }
       }
     }
@@ -408,6 +417,10 @@ test('shows which required checks are left and opens what needs work', async () 
   await new Promise((done) => setTimeout(done, 30))
   assert.ok(JSON.stringify(panel.tree()).includes('필수 4개 중 1개 통과'))
   assert.ok(panel.find({ text: '고정한 질문 1개' }))
+  for (const text of ['feat/x · 12분째 · 하위 에이전트 2개 실행 중', '지금: 명령 실행 · flutter test', '결정 필요', 'Which API?'])
+    assert.ok(panel.find({ text }), text)
+  for (const label of ['오케스트레이션 작업 5개 중 3개 완료', '체크리스트 12개 중 7개 완료'])
+    assert.ok(JSON.stringify(panel.tree()).includes(label), label)
   assert.ok(panel.find({ text: '전체 75% · 변경한 파일 50%' }))
   await panel.press({ text: /Broken/ })
   assert.deepEqual([calls.at(-1).action, calls.at(-1).file, calls.at(-1).line], ['reveal', 'lib/a.dart', 6])

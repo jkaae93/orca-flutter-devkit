@@ -1,6 +1,6 @@
 import { browserIconPath } from './browser-icons'
 import { debug, setupTools, toolMode, toolPicker, toolsContent, toolsWorkspace } from './panel-tools'
-import { refreshWork, setupWork, workContent } from './panel-work'
+import { refreshAgents, refreshWork, setupWork, workContent } from './panel-work'
 import {
   atom,
   Badge,
@@ -633,7 +633,7 @@ export default function FlutterPanel() {
   function navigate(id: string) {
     set(activeTabAtom, id)
     if (id === 'files') { void browse(); flushChanges() }
-    if (id === 'work') void refreshWork()
+    if (id === 'work') void refreshWork().then(refreshAgents)
   }
   const renderNavButton = (nav: NavItem) =>
     navDisplayMode === 'icon-only' ? (

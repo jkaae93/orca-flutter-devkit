@@ -115,6 +115,8 @@ After you apply a suggested edit, the question shows new analysis errors at once
 
 **Flutter → Work** lists what the changes since the default branch still need: formatting, analysis errors and tests, and translations, generated code, change checklists and pinned questions when the change involves them. Coverage is required only while you set a goal. Results expire when the code changes. The tab also keeps issue links per branch, reads the branch's pull request with your GitHub CLI when you ask, and writes a summary to copy.
 
+The same tab shows **Agent progress** without any setup: what each agent of this project is doing, its running commands and helper agents, and tasks that are blocked or wait for a decision. Finished counts come from Orca orchestration tasks and from Markdown checklists changed on this branch; other work shows only its current state. Nothing is sent to the agents.
+
 Inline AI suggestions are off by default. After you turn them on in the settings, Option/Alt+\ sends the code around the cursor to the local Codex CLI; Tab inserts the suggestion and Esc dismisses it.
 
 For the local development checkout, open the Flutter panel with `orca plugin open jkaae93.flutter --panel flutter`.

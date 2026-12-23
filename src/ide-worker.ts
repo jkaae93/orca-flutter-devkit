@@ -16,6 +16,7 @@ import { LanguageWorkspace } from './ide-language'
 import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
 import { WorkChecks } from './work-status'
+import { agentProgress } from './agent-progress'
 import { currentBranch, issueKeys, issueUrl, pullRequest } from './team'
 import { AppRun, TestRun, type Profile, type Breakpoint } from './ide-session'
 
@@ -1131,6 +1132,8 @@ export function registerIde(
         }
         throw Error('Unknown action')
       }
+      case 'agents':
+        return agentProgress(w.root, q.workspaceId)
       case 'pullRequest':
         return pullRequest(w.root)
       case 'issues': {
