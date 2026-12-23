@@ -1,4 +1,5 @@
 import { browserIconPath } from './browser-icons'
+import { agentLine } from './panel-work'
 import {
   afterEach,
   assert,
@@ -417,6 +418,12 @@ test('shows which required checks are left and opens what needs work', async () 
   await new Promise((done) => setTimeout(done, 30))
   assert.ok(JSON.stringify(panel.tree()).includes('필수 4개 중 1개 통과'))
   assert.ok(panel.find({ text: '고정한 질문 1개' }))
+  const row = (state: string, ago: number) =>
+    agentLine({ id: '', title: '', state, since: 1e9 - ago * 60000, workspace: '', tool: '', detail: '', commands: 0, helpers: 0 } as any, 1e9, true)
+  assert.deepEqual(
+    [row('done', 0), row('done', 90), row('background', 0), row('background', 9), row('working', 0), row('waiting', 3)],
+    ['방금', '1시간 전', '방금 답변 완료', '9분 전 답변 완료', '방금 시작', '3분째']
+  )
   for (const text of ['feat/x · 12분째 · 하위 에이전트 2개 실행 중', '지금: 명령 실행 · flutter test', '결정 필요', 'Which API?'])
     assert.ok(panel.find({ text }), text)
   for (const label of ['오케스트레이션 작업 5개 중 3개 완료', '체크리스트 12개 중 7개 완료'])

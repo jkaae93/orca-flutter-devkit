@@ -953,6 +953,7 @@ test('agent progress shows this project only, puts what is stuck first and count
       worktrees: [
         { worktreeId: 'w', identity: { key: 'k' }, repoId: 'r', path: '/p', agents: [
           agent('old', 'done', 48), agent('fresh', 'done', 1),
+          agent('left', 'done', 30, { children: [{ kind: 'command', state: 'working', membership: 'live' }] }),
           agent('busy', 'working', 2, {
             toolName: 'Bash', toolInput: 'curl -H "token: abcdef123"',
             children: [
@@ -980,7 +981,7 @@ test('agent progress shows this project only, puts what is stuck first and count
     return { code: 0, stderr: '', timedOut: false, stdout: JSON.stringify({ result: answers[key] ?? { gates: [] } }) }
   }
   const { agents, runs } = await agentProgress('/moved', 'identity:k', run, now)
-  assert.deepEqual(agents.map((a) => [a.id, a.state, a.workspace]), [['asks', 'waiting', 'side'], ['busy', 'working', ''], ['fresh', 'done', '']])
+  assert.deepEqual(agents.map((a) => [a.id, a.state, a.workspace]), [['asks', 'waiting', 'side'], ['busy', 'working', ''], ['left', 'background', ''], ['fresh', 'done', '']])
   assert.deepEqual([agents[1].commands, agents[1].helpers], [1, 1])
   assert.ok(!agents[1].detail.includes('abcdef123'))
   assert.deepEqual(runs.map((r) => [r.id, r.done, r.total, r.running]), [['live', 1, 4, 1], ['done', 1, 1, 0]])

@@ -6,8 +6,8 @@ import { redact } from './redact'
 export type AgentRow = {
   id: string
   title: string
-  /** `waiting`: the agent needs a person. */
-  state: 'waiting' | 'working' | 'done'
+  /** `waiting`: the agent needs a person. `background`: it answered, but something it started still runs. */
+  state: 'waiting' | 'working' | 'background' | 'done'
   since: number
   /** The branch or name of the workspace, when it is another one of the same project. */
   workspace: string
@@ -103,7 +103,7 @@ export async function agentProgress(
         return {
           id: String(a.orcaSessionId ?? a.paneKey),
           title: line(a.taskTitle || a.activity?.title || a.conversationName || a.agentType, 90),
-          state: state === 'blocked' || state === 'waiting' ? 'waiting' : working ? 'working' : 'done',
+          state: state === 'blocked' || state === 'waiting' ? 'waiting' : working ? 'working' : live.length ? 'background' : 'done',
           since: Number(a.stateStartedAt) || 0,
           workspace: w === own ? '' : line(w.displayName || String(w.branch ?? '').replace('refs/heads/', ''), 60),
           tool: working ? line(a.toolName, 60) : '',
@@ -113,7 +113,7 @@ export async function agentProgress(
         }
       })
   )
-  const rank = { waiting: 0, working: 1, done: 2 }
+  const rank = { waiting: 0, working: 1, background: 2, done: 3 }
   agents.sort((a, b) => rank[a.state] - rank[b.state] || b.since - a.since)
   const finished = agents.filter((a) => a.state === 'done' && now - a.since < day).slice(0, 3)
 

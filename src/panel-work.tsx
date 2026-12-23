@@ -266,6 +266,7 @@ const toolNames: Record<string, [string, string]> = {
 const agentStates = {
   waiting: { tone: 'warning', label: ['Needs you', '응답 필요'] },
   working: { tone: 'accent', label: ['Working', '작업 중'] },
+  background: { tone: 'accent', label: ['Running in background', '백그라운드 실행 중'] },
   done: { tone: 'neutral', label: ['Done', '완료'] }
 } as const
 const stuckStates = {
@@ -275,17 +276,24 @@ const stuckStates = {
 } as const
 
 function elapsed(ms: number, ko: boolean) {
-  const minutes = Math.max(0, Math.floor(ms / 60000))
-  if (minutes < 1) return ko ? '1분 미만' : 'under a minute'
+  const minutes = Math.floor(ms / 60000)
   if (minutes < 60) return ko ? `${minutes}분` : `${minutes} min`
   const hours = Math.floor(minutes / 60)
   return hours < 24 ? (ko ? `${hours}시간` : `${hours} h`) : ko ? `${Math.floor(hours / 24)}일` : `${Math.floor(hours / 24)} d`
 }
 export function agentLine(a: AgentRow, now: number, ko: boolean) {
-  const time = a.since ? elapsed(now - a.since, ko) : ''
+  const recent = now - a.since < 60000,
+    time = elapsed(now - a.since, ko)
+  const when = !a.since
+    ? ''
+    : a.state === 'done'
+      ? recent ? (ko ? '방금' : 'just now') : ko ? time + ' 전' : time + ' ago'
+      : a.state === 'background'
+        ? recent ? (ko ? '방금 답변 완료' : 'answered just now') : ko ? time + ' 전 답변 완료' : `answered ${time} ago`
+        : recent ? (ko ? '방금 시작' : 'just started') : ko ? time + '째' : 'for ' + time
   return [
     a.workspace,
-    time && (a.state === 'done' ? (ko ? time + ' 전' : time + ' ago') : ko ? time + '째' : 'for ' + time),
+    when,
     a.helpers && (ko ? `하위 에이전트 ${a.helpers}개 실행 중` : `${a.helpers} helper agents running`),
     a.commands && (ko ? `백그라운드 명령 ${a.commands}개 실행 중` : `${a.commands} background commands running`)
   ]
