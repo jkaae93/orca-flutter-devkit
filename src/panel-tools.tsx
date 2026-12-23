@@ -70,6 +70,9 @@ type Test = {
 }
 const mode = atom<Mode>('flutter.tools.mode', 'run')
 export const toolMode = () => read(mode)
+/** The part of these tools on screen: one of the Run tools, or the questions under Agents. */
+type View = Mode | 'agents'
+let onScreen: () => View | null = () => null
 const blank = () => ({
   profile: initialProfile('', ''),
   args: '[]',
@@ -209,9 +212,9 @@ function logs(batch: any) {
   })
 }
 async function refresh() {
-  if (!scope || read(mode) === 'run' || polling) return
+  const view = onScreen()
+  if (!scope || !view || view === 'run' || polling) return
   const g = generation,
-    view = read(mode),
     m = read(model)
   polling = true
   try {
@@ -224,6 +227,7 @@ async function refresh() {
             streamId: m.stream
           })
         )
+    } else if (view === 'agents') {
       const list = await review('list')
       patch({ reviews: list })
       if (m.review?.state === 'waiting') {
@@ -297,11 +301,12 @@ async function refresh() {
     polling = false
   }
 }
-export function setupTools(ctx: PanelContext, active: () => boolean) {
+export function setupTools(ctx: PanelContext, view: () => View | null) {
+  onScreen = view
   let timer: ReturnType<typeof setTimeout>
   const tick = async () => {
     if (ctx.signal.aborted) return
-    if (active() && read(ctx.visible)) {
+    if (view() && read(ctx.visible)) {
       const scan = bootScan
       if (scan && (scan.workspace !== generation || Date.now() > scan.until))
         bootScan = null
@@ -398,7 +403,7 @@ export function toolPicker(ko: boolean, device: string | null, extra: string) {
     />
   )
 }
-export function toolsContent(ko: boolean) {
+export function toolsContent(ko: boolean, view: View, ask: () => void) {
   const m = read(model),
     t = (en: string, kr: string) => (ko ? kr : en)
   const btn = (name: string, fn: () => unknown, disabled = false) => (
@@ -463,12 +468,19 @@ export function toolsContent(ko: boolean) {
         value={m.evidence}
         onChange={(evidence) => patch({ evidence })}
       />
-      {btn(t('Share with editor', '에디터와 공유'), share, !m.evidence)}
+      <Row gap="xs" wrap>
+        {view === 'agents' ? null : (
+          <Button size="sm" variant="outline" icon="agent" disabled={!m.evidence.trim()} onPress={ask}>
+            {t('Ask about this', '이 내용으로 질문')}
+          </Button>
+        )}
+        {btn(t('Share with editor', '에디터와 공유'), share, !m.evidence)}
+      </Row>
     </Stack>
   )
   const code = (s: string) => (s ? <Code block>{s}</Code> : null)
   let body
-  if (read(mode) === 'session') {
+  if (view === 'session') {
     body = (
       <Stack gap="sm">
         <Card title={t('Project and devices', '프로젝트 및 기기')}>
@@ -867,7 +879,7 @@ export function toolsContent(ko: boolean) {
         {attachment}
       </Stack>
     )
-  } else if (read(mode) === 'tests') {
+  } else if (view === 'tests') {
     body = (
       <Stack gap="sm">
         {input(
@@ -1065,6 +1077,131 @@ export function toolsContent(ko: boolean) {
         {attachment}
       </Stack>
     )
+  } else if (view === 'agents') {
+    body = (
+      <Stack gap="sm">
+        <Card
+          title={m.parent ? t('Follow-up question', '후속 질문') : t('Question', '질문')}
+          description={t(
+            'A question needs an attachment: import shared logs, or attach output under Run. Ask about code with Cmd/Ctrl+K in Dart Navigator.',
+            '첨부 내용이 있어야 질문할 수 있습니다. 공유 로그를 가져오거나 실행 메뉴에서 로그와 테스트 결과를 첨부하세요. 코드에 관한 질문은 Dart Navigator에서 Cmd/Ctrl+K를 누르세요.'
+          )}
+        >
+          <Stack gap="xs">
+            {attachment}
+            {btn(t('Import shared logs', '공유 로그 가져오기'), async () =>
+              patch({ evidence: await review('attachment') })
+            )}
+            {choose(
+              t('Agent', '에이전트'),
+              m.target,
+              [
+                {
+                  value: 'codex-readonly',
+                  label: t('Read-only Codex', '읽기 전용 Codex')
+                },
+                ...m.chats.map((c) => ({ value: c.id, label: c.title }))
+              ],
+              (target) => patch({ target })
+            )}
+            {btn(t('Refresh chats', '채팅 조회'), async () =>
+              patch({ chats: await review('chats') })
+            )}
+            <Textarea
+              label={t('Question', '질문')}
+              value={m.question}
+              onChange={(question) => patch({ question })}
+            />
+            {btn(
+              t('Ask agent', '에이전트에 질문'),
+              async () => {
+                const item: Review = {
+                  id:
+                    'log-' +
+                    Date.now().toString(36) +
+                    '-' +
+                    Math.random().toString(36).slice(2),
+                  question: m.question,
+                  code: null,
+                  logs: m.evidence,
+                  target: m.target,
+                  answer: '',
+                  state: 'waiting',
+                  resolved: false,
+                  ...(m.parent ? { parentId: m.parent } : {})
+                }
+                await review('ask', { item, suggest: false })
+                patch({ review: item, parent: '' })
+              },
+              !m.question.trim() ||
+                !m.evidence.trim() ||
+                m.review?.state === 'waiting'
+            )}
+          </Stack>
+        </Card>
+        <Card title={t('Comments', '댓글')}>
+          <Stack gap="xs">
+            <Checkbox
+              label={t('Show resolved', '해결된 댓글 보기')}
+              checked={m.resolved}
+              onChange={(resolved) => patch({ resolved })}
+            />
+            {choose(
+              t('Comments', '댓글'),
+              m.review?.id ?? '',
+              m.reviews
+                .filter((r) => !r.resolved || m.resolved)
+                .map((r) => ({ value: r.id, label: r.question })),
+              (id) => {
+                void act(async () => {
+                  const r = await review('get', { id })
+                  patch({ review: r, evidence: r?.logs ?? '' })
+                })
+              }
+            )}
+            {m.review ? (
+              <Stack gap="xs">
+                {code(m.review.answer || m.review.state)}
+                <Row wrap>
+                  {btn(t('Follow up', '후속 질문'), () =>
+                    patch({
+                      parent: m.review!.id,
+                      question: '',
+                      target: m.review!.target,
+                      evidence: m.review!.logs
+                    })
+                  )}
+                  {btn(
+                    t('Pin', '고정'),
+                    async () => {
+                      await review('save', { action: 'pin', item: m.review })
+                      patch({ review: await review('get', { id: m.review!.id }) })
+                    },
+                    m.review.state === 'waiting'
+                  )}
+                  {btn(
+                    m.review.resolved
+                      ? t('Reopen', '재열기')
+                      : t('Resolve', '해결'),
+                    async () => {
+                      await review('save', {
+                        action: 'pin',
+                        item: { ...m.review, resolved: !m.review!.resolved }
+                      })
+                      patch({ review: await review('get', { id: m.review!.id }) })
+                    }
+                  )}
+                  {btn(t('Delete', '삭제'), async () => {
+                    await review('save', { action: 'delete', item: m.review })
+                    patch({ review: null, parent: '' })
+                  })}
+                </Row>
+              </Stack>
+            ) : null}
+          </Stack>
+        </Card>
+      </Stack>
+    )
   } else {
     const visible = m.rows.filter(
       (r) =>
@@ -1203,111 +1340,6 @@ export function toolsContent(ko: boolean) {
           })}
         </Row>
         {attachment}
-        {btn(t('Import shared logs', '공유 로그 가져오기'), async () =>
-          patch({ evidence: await review('attachment') })
-        )}
-        {choose(
-          t('Agent', '에이전트'),
-          m.target,
-          [
-            {
-              value: 'codex-readonly',
-              label: t('Read-only Codex', '읽기 전용 Codex')
-            },
-            ...m.chats.map((c) => ({ value: c.id, label: c.title }))
-          ],
-          (target) => patch({ target })
-        )}
-        {btn(t('Refresh chats', '채팅 조회'), async () =>
-          patch({ chats: await review('chats') })
-        )}
-        <Textarea
-          label={t('Question', '질문')}
-          value={m.question}
-          onChange={(question) => patch({ question })}
-        />
-        {btn(
-          t('Ask agent', '에이전트에 질문'),
-          async () => {
-            const item: Review = {
-              id:
-                'log-' +
-                Date.now().toString(36) +
-                '-' +
-                Math.random().toString(36).slice(2),
-              question: m.question,
-              code: null,
-              logs: m.evidence,
-              target: m.target,
-              answer: '',
-              state: 'waiting',
-              resolved: false,
-              ...(m.parent ? { parentId: m.parent } : {})
-            }
-            await review('ask', { item, suggest: false })
-            patch({ review: item, parent: '' })
-          },
-          !m.question.trim() ||
-            !m.evidence.trim() ||
-            m.review?.state === 'waiting'
-        )}
-        <Checkbox
-          label={t('Show resolved', '해결된 댓글 보기')}
-          checked={m.resolved}
-          onChange={(resolved) => patch({ resolved })}
-        />
-        {choose(
-          t('Comments', '댓글'),
-          m.review?.id ?? '',
-          m.reviews
-            .filter((r) => !r.resolved || m.resolved)
-            .map((r) => ({ value: r.id, label: r.question })),
-          (id) => {
-            void act(async () => {
-              const r = await review('get', { id })
-              patch({ review: r, evidence: r?.logs ?? '' })
-            })
-          }
-        )}
-        {m.review ? (
-          <Stack gap="xs">
-            {code(m.review.answer || m.review.state)}
-            <Row wrap>
-              {btn(t('Follow up', '후속 질문'), () =>
-                patch({
-                  parent: m.review!.id,
-                  question: '',
-                  target: m.review!.target,
-                  evidence: m.review!.logs
-                })
-              )}
-              {btn(
-                t('Pin', '고정'),
-                async () => {
-                  await review('save', { action: 'pin', item: m.review })
-                  patch({ review: await review('get', { id: m.review!.id }) })
-                },
-                m.review.state === 'waiting'
-              )}
-              {btn(
-                m.review.resolved
-                  ? t('Reopen', '재열기')
-                  : t('Resolve', '해결'),
-                async () => {
-                  await review('save', {
-                    action: 'pin',
-                    item: { ...m.review, resolved: !m.review!.resolved }
-                  })
-                  patch({ review: await review('get', { id: m.review!.id }) })
-                }
-              )}
-              {btn(t('Delete', '삭제'), async () => {
-                await review('save', { action: 'delete', item: m.review })
-                patch({ review: null, parent: '' })
-              })}
-            </Row>
-          </Stack>
-        ) : null}
       </Stack>
     )
   }

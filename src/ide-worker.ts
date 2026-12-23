@@ -15,8 +15,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { LanguageWorkspace } from './ide-language'
 import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
-import { WorkChecks } from './work-status'
-import { agentProgress } from './agent-progress'
+import { changedFiles, WorkChecks } from './work-status'
+import { agentProgress, planProgress } from './agent-progress'
 import { currentBranch, issueKeys, issueUrl, pullRequest } from './team'
 import { AppRun, TestRun, type Profile, type Breakpoint } from './ide-session'
 
@@ -1132,8 +1132,14 @@ export function registerIde(
         }
         throw Error('Unknown action')
       }
-      case 'agents':
-        return agentProgress(w.root, q.workspaceId)
+      case 'agents': {
+        const [progress, { files }] = await Promise.all([
+          // The checklists are worth showing without Orca's answer.
+          agentProgress(w.root, q.workspaceId).catch((e) => ({ agents: [], runs: [], error: String(e) })),
+          changedFiles(w.root)
+        ])
+        return { ...progress, plans: planProgress(w.root, files) }
+      }
       case 'pullRequest':
         return pullRequest(w.root)
       case 'issues': {

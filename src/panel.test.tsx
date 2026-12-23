@@ -1,5 +1,5 @@
 import { browserIconPath } from './browser-icons'
-import { agentLine } from './panel-work'
+import { agentLine } from './panel-agents'
 import {
   afterEach,
   assert,
@@ -385,14 +385,6 @@ test('shows which required checks are left and opens what needs work', async () 
         calls.push(q)
         if (q.action === 'issues')
           return { branch: 'feat/abc-12', keys: ['ABC-12'], urls: ['https://issues.example/ABC-12'] }
-        if (q.action === 'agents')
-          return {
-            agents: [
-              { id: 'a', title: 'Fix login', state: 'working', since: Date.now() - 12 * 60000, workspace: 'feat/x',
-                tool: 'Bash', detail: 'flutter test', commands: 0, helpers: 2 }
-            ],
-            runs: [{ id: 'r', title: 'Release', done: 3, total: 5, running: 1, stuck: [{ text: 'Which API?', state: 'decision' }] }]
-          }
         if (q.action === 'pullRequest')
           return {
             number: 7, title: 'Login', url: 'https://example/pull/7', state: 'OPEN', draft: false,
@@ -407,8 +399,7 @@ test('shows which required checks are left and opens what needs work', async () 
             check('analysis', true, 'failed', 1, 0, [{ file: 'lib/a.dart', line: 7, text: 'Broken' }]),
             check('tests', true, 'outdated', 0, 4),
             check('coverage', false, 'passed', 75, 50)
-          ],
-          plans: [{ file: 'docs/plan.md', done: 7, total: 12 }]
+          ]
         }
       }
     }
@@ -418,16 +409,6 @@ test('shows which required checks are left and opens what needs work', async () 
   await new Promise((done) => setTimeout(done, 30))
   assert.ok(JSON.stringify(panel.tree()).includes('필수 4개 중 1개 통과'))
   assert.ok(panel.find({ text: '고정한 질문 1개' }))
-  const row = (state: string, ago: number) =>
-    agentLine({ id: '', title: '', state, since: 1e9 - ago * 60000, workspace: '', tool: '', detail: '', commands: 0, helpers: 0 } as any, 1e9, true)
-  assert.deepEqual(
-    [row('done', 0), row('done', 90), row('background', 0), row('background', 9), row('working', 0), row('waiting', 3)],
-    ['방금', '1시간 전', '방금 답변 완료', '9분 전 답변 완료', '방금 시작', '3분째']
-  )
-  for (const text of ['feat/x · 12분째 · 하위 에이전트 2개 실행 중', '지금: 명령 실행 · flutter test', '결정 필요', 'Which API?'])
-    assert.ok(panel.find({ text }), text)
-  for (const label of ['오케스트레이션 작업 5개 중 3개 완료', '체크리스트 12개 중 7개 완료'])
-    assert.ok(JSON.stringify(panel.tree()).includes(label), label)
   assert.ok(panel.find({ text: '전체 75% · 변경한 파일 50%' }))
   await panel.press({ text: /Broken/ })
   assert.deepEqual([calls.at(-1).action, calls.at(-1).file, calls.at(-1).line], ['reveal', 'lib/a.dart', 6])
@@ -443,6 +424,63 @@ test('shows which required checks are left and opens what needs work', async () 
   const drawn = JSON.stringify(panel.tree())
   for (const line of ['- 테스트: 다시 확인 필요 (통과 4개, 실패 0개)', '- 커버리지: 전체 75%', '- https://issues.example/ABC-12', 'PR: https://example/pull/7'])
     assert.ok(drawn.includes(line), line)
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('the Agents tab holds progress, questions and comments', async () => {
+  const asked: any[] = []
+  const comment = { id: 'c', question: 'Why slow?', answer: 'Because', state: 'answered', target: 'chat', logs: 'E old', code: null, resolved: false }
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'review.logs': () => null,
+      'review.list': () => [comment],
+      'review.get': (q: any) => (q.id === 'c' ? comment : null),
+      'review.ask': (q: any) => (asked.push(q.item), q.item.id),
+      'ide.request': (input: unknown) => {
+        const q = input as any
+        if (q.action === 'agents')
+          return {
+            agents: [
+              { id: 'a', title: 'Fix login', state: 'working', since: Date.now() - 12 * 60000, workspace: 'feat/x',
+                tool: 'Bash', detail: 'flutter test', commands: 0, helpers: 2 }
+            ],
+            plans: [{ file: 'docs/plan.md', done: 7, total: 12 }],
+            runs: [{ id: 'r', title: 'Release', done: 3, total: 5, running: 1, stuck: [{ text: 'Which API?', state: 'decision' }] }]
+          }
+        return null
+      }
+    }
+  })
+  panel = await mount(panelModule, { host, locale: 'ko-KR' })
+  await panel.select({ label: '실행 도구' }, 'logcat')
+  // Logcat only collects; what it attached goes along to the question.
+  assert.equal(panel.find({ label: '질문' }), null)
+  await panel.type({ label: '질문 첨부' }, 'E crash')
+  await panel.press({ text: '이 내용으로 질문' })
+  await new Promise((done) => setTimeout(done, 30))
+  const row = (state: string, ago: number) =>
+    agentLine({ id: '', title: '', state, since: 1e9 - ago * 60000, workspace: '', tool: '', detail: '', commands: 0, helpers: 0 } as any, 1e9, true)
+  assert.deepEqual(
+    [row('done', 0), row('done', 90), row('background', 0), row('background', 9), row('working', 0), row('waiting', 3)],
+    ['방금', '1시간 전', '방금 답변 완료', '9분 전 답변 완료', '방금 시작', '3분째']
+  )
+  for (const text of ['feat/x · 12분째 · 하위 에이전트 2개 실행 중', '지금: 명령 실행 · flutter test', '결정 필요', 'Which API?'])
+    assert.ok(panel.find({ text }), text)
+  for (const label of ['오케스트레이션 작업 5개 중 3개 완료', '체크리스트 12개 중 7개 완료'])
+    assert.ok(JSON.stringify(panel.tree()).includes(label), label)
+  await panel.type({ label: '질문' }, '원인이 뭐예요?')
+  await panel.press({ text: '에이전트에 질문' })
+  await new Promise((done) => setTimeout(done, 30))
+  assert.deepEqual([asked[0].question, asked[0].logs], ['원인이 뭐예요?', 'E crash'])
+  await panel.select({ label: '댓글' }, 'c')
+  await new Promise((done) => setTimeout(done, 30))
+  assert.ok(JSON.stringify(panel.tree()).includes('Because'))
+  await panel.press({ text: '후속 질문' })
+  await panel.press({ label: '작업 현황' })
+  assert.ok(!JSON.stringify(panel.tree()).includes('Fix login'))
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.refusals, [])
 })

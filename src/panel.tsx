@@ -1,6 +1,7 @@
 import { browserIconPath } from './browser-icons'
 import { debug, setupTools, toolMode, toolPicker, toolsContent, toolsWorkspace } from './panel-tools'
-import { refreshAgents, refreshWork, setupWork, workContent } from './panel-work'
+import { progressContent, refreshAgents, setupAgents } from './panel-agents'
+import { refreshWork, setupWork, workContent } from './panel-work'
 import {
   atom,
   Badge,
@@ -256,7 +257,11 @@ async function loadState(signal?: AbortSignal): Promise<void> {
 }
 
 export function setup(ctx: PanelContext): void {
-  setupTools(ctx, () => read(activeTabAtom) === 'run')
+  setupTools(ctx, () => {
+    const tab = read(activeTabAtom)
+    return tab === 'agents' ? 'agents' : tab === 'run' ? toolMode() : null
+  })
+  setupAgents(ctx, () => read(activeTabAtom) === 'agents')
   setupWork(ctx, () => read(activeTabAtom) === 'work')
   ctx.subscriptions.push(
     plugin.on('flutter.directoryChanged', ({ workspaceId, directory, child }) => {
@@ -512,6 +517,7 @@ export default function FlutterPanel() {
   const coreNav: NavItem[] = [
     { id: 'run', label: t.navRun, tooltip: t.navRunTip, icon: 'play' },
     { id: 'work', label: ko ? '작업 현황' : 'Work', tooltip: ko ? '작업 현황과 필수 확인 항목' : 'Work status and required checks', icon: 'check' },
+    { id: 'agents', label: ko ? '에이전트' : 'Agents', tooltip: ko ? '에이전트 진행 상황, 질문과 댓글' : 'Agent progress, questions and comments', icon: 'agent' },
     { id:'files',label:locale==='ko'?'파일':'Files',tooltip:locale==='ko'?'파일 브라우저':'File browser',icon:'folder'},
     { id: 'symbols', label: t.navClasses, tooltip: `${t.navClasses} (${symbolCount})`, icon: 'blocks' },
     { id: 'analyze', label: t.navAnalyze, tooltip: `${t.navAnalyze} (${issues.length})`, icon: 'bug' },
@@ -633,7 +639,8 @@ export default function FlutterPanel() {
   function navigate(id: string) {
     set(activeTabAtom, id)
     if (id === 'files') { void browse(); flushChanges() }
-    if (id === 'work') void refreshWork().then(refreshAgents)
+    if (id === 'work') void refreshWork()
+    if (id === 'agents') void refreshAgents()
   }
   const renderNavButton = (nav: NavItem) =>
     navDisplayMode === 'icon-only' ? (
@@ -819,6 +826,8 @@ export default function FlutterPanel() {
               </Stack>
             ) : null}
             {currentTab === 'work' ? workContent(ko) : null}
+            {currentTab === 'agents' ? progressContent(ko) : null}
+            {currentTab === 'agents' ? toolsContent(ko, 'agents', () => {}) : null}
             {currentTab === 'run'
               ? toolPicker(
                   locale === 'ko',
@@ -827,7 +836,7 @@ export default function FlutterPanel() {
                 )
               : null}
             {currentTab === 'run' && toolMode() !== 'run'
-              ? toolsContent(locale === 'ko')
+              ? toolsContent(ko, toolMode(), () => navigate('agents'))
               : null}
             {currentTab === 'run' && toolMode() === 'run' ? (
               <Stack gap="sm">
