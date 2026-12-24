@@ -12,6 +12,9 @@ export type LaunchConfig = {
   ignored: string[]
 }
 
+/** Project settings that VS Code applies to every configuration. */
+export type RunDefaults = { args: string[]; sdk?: string; autoReload?: boolean }
+
 /** launch.json allows comments and trailing commas. */
 export function parseJsonc(text: string) {
   const string = '("(?:\\\\.|[^"\\\\])*")'
@@ -26,7 +29,7 @@ export function parseJsonc(text: string) {
 const unsupported = ['env', 'envFile', 'preLaunchTask', 'postDebugTask', 'customTool', 'vmAdditionalArgs']
 
 /** Reads the Dart launch configurations of a workspace without changing or running anything. */
-export function launchConfigs(root: string): LaunchConfig[] {
+export function launchConfigs(root: string, base: RunDefaults = { args: [] }): LaunchConfig[] {
   const file = join(root, '.vscode', 'launch.json')
   if (!existsSync(file)) return []
   const rows = parseJsonc(readFileSync(file, 'utf8'))?.configurations
@@ -36,14 +39,14 @@ export function launchConfigs(root: string): LaunchConfig[] {
       const name = String(row.name ?? 'launch.json')
       const ignored = unsupported.filter((key) => row[key] != null)
       try {
-        return { name, ignored, profile: read(root, row) }
+        return { name, ignored, profile: read(root, row, base) }
       } catch (e) {
         return { name, ignored, error: e instanceof Error ? e.message : String(e) }
       }
     })
 }
 
-function read(root: string, row: any): Profile {
+function read(root: string, row: any, base: RunDefaults): Profile {
   const expand = (value: unknown) => {
     if (typeof value !== 'string') throw Error('Expected text in launch.json')
     const text = value
@@ -71,7 +74,7 @@ function read(root: string, row: any): Profile {
   within(cwd)
   // `flutter run` takes both lists as its own arguments, in this order; so does VS Code.
   const p = profileFromArgs(
-    [...list(row.toolArgs), ...list(row.args)],
+    [...base.args, ...list(row.toolArgs), ...list(row.args)],
     row.deviceId == null ? '' : expand(row.deviceId)
   )
   const program = row.program == null ? p.entry : expand(row.program)
@@ -92,5 +95,11 @@ function read(root: string, row: any): Profile {
       throw Error('Unknown flutterMode')
     p.mode = row.flutterMode
   }
-  return { ...p, folder: within(folder), entry: relative(folder, entry).split(sep).join('/') }
+  return {
+    ...p,
+    ...(base.sdk ? { sdk: base.sdk } : {}),
+    ...(base.autoReload === undefined ? {} : { autoReload: base.autoReload }),
+    folder: within(folder),
+    entry: relative(folder, entry).split(sep).join('/')
+  }
 }

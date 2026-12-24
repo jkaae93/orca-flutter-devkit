@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { LanguageWorkspace } from './ide-language'
 import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
+import { scanVscode } from './vscode-import'
 import { changedFiles, WorkChecks } from './work-status'
 import { agentProgress, planProgress } from './agent-progress'
 import { currentBranch, issueKeys, issueUrl, pullRequest } from './team'
@@ -1159,6 +1160,44 @@ export function registerIde(
       }
       case 'launchConfigs':
         return launchConfigs(w.root)
+      case 'vscode':
+      case 'vscodeImport':
+      case 'vscodeDismiss': {
+        const askedKey = 'ide.vscode.' + q.workspaceId
+        if (q.action === 'vscodeDismiss') {
+          await orca.storage.set(askedKey, true)
+          return true
+        }
+        const [saved, main, asked, settings] = await Promise.all([
+          orca.storage.get(storeKey + '.list'),
+          orca.storage.get(storeKey),
+          orca.storage.get(askedKey),
+          prefs()
+        ])
+        const scan = scanVscode(w.root, settings, (Array.isArray(saved) ? saved : []) as any)
+        if (q.action === 'vscode')
+          return {
+            ...scan,
+            hasMain: !!main,
+            offer: !asked && scan.settings.length + scan.configs.length > 0
+          }
+        // Only what the person saw may be imported.
+        if (scan.id !== q.id) return false
+        const configs = scan.configs.filter((c) => q.configs.includes(c.name))
+        const chosen = configs.find((c) => c.name === q.main)
+        if (configs.length)
+          await storeChange(storeKey + '.list', (prior) => [
+            ...(Array.isArray(prior) ? prior : []).filter(
+              (row) => !configs.some((c) => c.name === row.name)
+            ),
+            ...configs.map((c) => ({ name: c.name, value: c.profile }))
+          ])
+        if (chosen) await orca.storage.set(storeKey, JSON.parse(JSON.stringify(chosen.profile)))
+        for (const row of scan.settings)
+          if (q.settings.includes(row.key)) await orca.settings.set(row.key, row.to)
+        await orca.storage.set(askedKey, true)
+        return true
+      }
       case 'debug':
         return debugStep(w, q.workspaceId, String(q.op))
       case 'profile':

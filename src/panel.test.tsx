@@ -268,6 +268,7 @@ test('keeps nested file folders open and reuses listings until refreshed', async
       'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
       'ide.request': (input: unknown) => {
         const q = input as { action: string; directory: string; file: string }
+        if (q.action === 'vscode') return null
         if (q.action === 'reveal') {
           opened.push(q.file)
           return true
@@ -509,6 +510,74 @@ test('an attachment is copied for any chat, and the Agents tab shows progress', 
     assert.ok(JSON.stringify(panel.tree()).includes(label), label)
   await panel.press({ label: '작업 현황' })
   assert.ok(!JSON.stringify(panel.tree()).includes('Fix login'))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('VS Code settings are offered once and imported after a review', async () => {
+  const settle = () => new Promise((done) => setTimeout(done, 30))
+  const profile = { folder: '.', entry: 'lib/dev.dart', device: '', flavor: 'dev', mode: 'debug', args: [], autoReload: false }
+  let asked = false
+  let stale = true
+  const sent: any[] = []
+  const scan = {
+    id: '1',
+    files: [{ file: '.vscode/settings.json' }, { file: '.vscode/launch.json' }],
+    settings: [
+      { key: 'formatOnSave', from: true, to: false, untouched: true },
+      { key: 'formatLineLength', from: 100, to: 120, untouched: false }
+    ],
+    configs: [
+      { name: 'Dev', profile, replaces: false, ignored: ['env'] },
+      { name: 'App', profile, replaces: true, ignored: [] }
+    ],
+    skipped: [{ name: 'dart.sdkPath', reason: 'missing' }, { name: 'dart.previewLsp', reason: 'unsupported' }],
+    hasMain: false
+  }
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'ide.request': (input: unknown) => {
+        const q = input as any
+        if (q.action === 'vscode') return { ...scan, offer: !asked }
+        if (q.action === 'vscodeDismiss') return (asked = true)
+        if (q.action === 'vscodeImport') {
+          sent.push(q)
+          if (stale) return (stale = false)
+          return (asked = true)
+        }
+        return null
+      }
+    }
+  })
+  panel = await mount(panelModule, { host, locale: 'ko-KR' })
+  await settle()
+  const tree = () => JSON.stringify(panel!.tree())
+  assert.ok(tree().includes('실행 구성 2개, 편집기 설정 2개를 가져올 수 있습니다'))
+  await panel.press({ text: '확인하고 가져오기' })
+  await settle()
+  for (const text of ['적용하지 않는 항목: env', '켜짐 → 꺼짐', '100 → 120', '가져올 수 없음: dart.sdkPath · SDK를 찾을 수 없습니다', 'dart.previewLsp'])
+    assert.ok(tree().includes(text), text)
+  // Values someone already set, or saved under the same name, are not replaced unless chosen.
+  await panel.press({ text: '선택한 항목 가져오기' })
+  await settle()
+  assert.deepEqual([sent[0].settings, sent[0].configs, sent[0].main], [['formatOnSave'], ['Dev'], 'Dev'])
+  assert.ok(tree().includes('그사이 설정이 바뀌었습니다'))
+  await panel.toggle({ label: '한 줄 최대 길이' })
+  await panel.select({ label: 'F5로 실행할 구성' }, ':keep')
+  await panel.press({ text: '선택한 항목 가져오기' })
+  await settle()
+  assert.deepEqual([sent[1].settings, sent[1].configs, sent[1].main], [['formatOnSave', 'formatLineLength'], ['Dev'], ''])
+  assert.ok(tree().includes('실행 구성 1개와 편집기 설정 2개를 가져왔습니다'))
+  await panel.press({ text: '닫기' })
+  assert.equal(panel.find({ text: '확인하고 가져오기' }), null)
+  await panel.press({ label: '설정' })
+  await panel.press({ text: '설정 확인' })
+  await settle()
+  assert.ok(panel.find({ text: '선택한 항목 가져오기' }))
+  await panel.press({ text: '취소' })
+  assert.ok(panel.find({ text: '설정 확인' }))
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.refusals, [])
 })

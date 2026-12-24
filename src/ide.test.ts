@@ -9,6 +9,7 @@ import { issueKeys, issueUrl, pullRequest } from './team'
 import { packageFile } from './ide-session'
 import { initialProfile } from './ide-profile'
 import { launchConfigs } from './launch-config'
+import { scanVscode } from './vscode-import'
 import { test, assert, mockHost, mountWorker } from 'orca/testing'
 import {
   statSync,
@@ -999,4 +1000,123 @@ test('checklists are counted outside code blocks', () => {
   writeFileSync(join(root, 'none.md'), 'text')
   assert.deepEqual(planProgress(root, ['plan.md', 'none.md', 'gone.md', 'a.dart']), [{ file: 'plan.md', done: 2, total: 4 }])
   rmSync(root, { recursive: true })
+})
+
+test('imports only the chosen VS Code settings and configurations', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-vscode-')))
+  const sdk = realpathSync(mkdtempSync(join(tmpdir(), 'orca-sdk-')))
+  const put = (path: string, text = '') => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, text)
+  }
+  const settings = (value: object) => put(join(root, '.vscode/settings.json'), JSON.stringify(value))
+  try {
+    assert.deepEqual(scanVscode(root, {}, []).files, [])
+    put(join(root, 'pubspec.yaml'), 'name: app')
+    put(join(root, 'lib/main.dart'))
+    put(join(root, 'lib/dev.dart'))
+    put(join(sdk, 'bin/flutter'))
+    put(join(sdk, 'bin/dart'))
+    put(join(root, 'tool/sdk/bin/flutter'))
+
+    // Inside the project: only its own configurations use the SDK, even without launch.json.
+    settings({ 'dart.flutterSdkPath': 'tool/sdk', 'dart.flutterRunAdditionalArgs': ['--flavor', 'dev', '--wasm'] })
+    const local = scanVscode(root, {}, [])
+    assert.deepEqual(local.settings, [])
+    assert.deepEqual(
+      local.configs.map((c) => [c.name, c.profile.sdk, c.profile.flavor, c.profile.args]),
+      [['VS Code', 'tool/sdk', 'dev', ['--wasm']]]
+    )
+    // The project's FVM SDK is found without being named.
+    symlinkSync(join(root, 'tool/sdk'), join(mkdirSync(join(root, '.fvm')) ?? join(root, '.fvm'), 'flutter_sdk'))
+    settings({ 'dart.flutterSdkPath': '.fvm/flutter_sdk' })
+    assert.deepEqual([scanVscode(root, {}, []).settings, scanVscode(root, {}, []).configs], [[], []])
+
+    settings({
+      'editor.formatOnSave': true,
+      '[dart]': { 'editor.formatOnSave': false },
+      'dart.lineLength': 120,
+      'dart.flutterSdkPath': sdk,
+      'dart.sdkPath': '/nowhere',
+      'dart.flutterHotReloadOnSave': 'all',
+      'dart.previewLsp': true,
+      'files.exclude': {}
+    })
+    put(
+      join(root, '.vscode/launch.json'),
+      `{ // comment
+        "configurations": [
+          { "name": "Dev", "type": "dart", "request": "launch", "program": "lib/dev.dart", "env": {} },
+          { "name": "App", "type": "dart", "request": "launch" },
+          { "name": "Gone", "type": "dart", "request": "launch", "program": "lib/gone.dart" },
+        ]
+      }`
+    )
+    const found = scanVscode(root, { formatLineLength: 100 }, [])
+    assert.deepEqual(
+      found.settings.map((s) => [s.key, s.from, s.to, s.untouched]),
+      [
+        ['formatOnSave', true, false, true],
+        ['formatLineLength', 100, 120, false],
+        ['flutterPath', 'flutter', join(sdk, 'bin/flutter'), true],
+        ['dartPath', 'dart', join(sdk, 'bin/dart'), true]
+      ]
+    )
+    assert.deepEqual(
+      found.configs.map((c) => [c.name, c.profile.entry, c.profile.sdk, c.profile.autoReload, c.ignored]),
+      [['Dev', 'lib/dev.dart', sdk, true, ['env']], ['App', 'lib/main.dart', sdk, true, []]]
+    )
+    assert.deepEqual(
+      found.skipped.map((s) => s.name + ':' + s.reason),
+      ['dart.sdkPath:missing', 'Gone:Missing entry point lib/gone.dart', 'dart.previewLsp:unsupported']
+    )
+
+    const workspaces = [{ id: 'w', path: root, name: 'w', hostId: 'local', kind: 'folder' as const, branch: null }]
+    const host = mockHost({ results: { 'workspace.list': { workspaces, truncated: false } } })
+    let service!: ReturnType<typeof registerIde>
+    let orca: any
+    const worker = await mountWorker(
+      { default: (api) => { orca = api; service = registerIde(api, () => {}) }, deactivate: () => service.dispose() },
+      { host }
+    )
+    const ask = (action: string, extra: object = {}) =>
+      worker.request('ide.request', { workspaceId: 'w', root, action, ...extra }) as Promise<any>
+    try {
+      const mine = { ...found.configs[0].profile, flavor: 'mine' }
+      await ask('saveProfile', { name: 'Mine', profile: mine })
+      await ask('saveProfile', { name: 'App', profile: mine })
+      const scan = await ask('vscode')
+      assert.deepEqual([scan.offer, scan.hasMain, scan.configs.map((c: any) => c.replaces)], [true, false, [false, true]])
+      const choice = { id: scan.id, settings: ['formatOnSave'], configs: ['Dev'], main: 'Dev' }
+      // A file that changed since the review imports nothing.
+      settings({ 'dart.lineLength': 90 })
+      assert.equal(await ask('vscodeImport', choice), false)
+      assert.equal((await ask('profiles')).length, 2)
+      settings({ '[dart]': { 'editor.formatOnSave': false }, 'dart.lineLength': 120 })
+      const again = await ask('vscode')
+      assert.equal(await ask('vscodeImport', { ...choice, id: again.id }), true)
+      const saved = await ask('profiles')
+      assert.deepEqual(saved.map((p: any) => p.name), ['Mine', 'App', 'Dev'])
+      assert.equal(saved[1].value.flavor, 'mine')
+      assert.equal((await ask('profile')).entry, 'lib/dev.dart')
+      const now = await orca.settings.get()
+      assert.equal(now.formatOnSave, false)
+      assert.notEqual(now.formatLineLength, 120)
+      // Asked once; what is left can still be imported from Settings.
+      const after = await ask('vscode')
+      assert.deepEqual(
+        [after.offer, after.hasMain, after.configs.map((c: any) => c.name), after.settings.map((s: any) => s.key)],
+        [false, true, ['App'], ['formatLineLength']]
+      )
+    } finally {
+      await worker.deactivate()
+    }
+    put(join(root, '.vscode/settings.json'), '{ broken')
+    const broken = scanVscode(root, {}, [])
+    assert.ok(broken.files[0].error)
+    assert.equal(broken.configs.length, 2)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(sdk, { recursive: true, force: true })
+  }
 })

@@ -1,5 +1,6 @@
 import { browserIconPath } from './browser-icons'
 import { debug, setupTools, toolMode, toolPicker, toolsContent, toolsWorkspace } from './panel-tools'
+import { lookForVscode, vscodeContent } from './panel-vscode'
 import { progressContent, refreshAgents, setupAgents } from './panel-agents'
 import { refreshWork, setupWork, workContent } from './panel-work'
 import {
@@ -180,6 +181,7 @@ function acceptState(next: FlutterState) {
   toolsWorkspace(next)
   set(stateAtom, next)
   if (changed) {
+    void lookForVscode()
     browserGeneration++
     dirtyFolders.clear()
     set(directories, {})
@@ -827,6 +829,7 @@ export default function FlutterPanel() {
             ) : null}
             {currentTab === 'work' ? workContent(ko) : null}
             {currentTab === 'agents' ? progressContent(ko) : null}
+            {currentTab === 'run' ? vscodeContent(ko, 'run', () => void loadPluginSettings()) : null}
             {currentTab === 'run'
               ? toolPicker(
                   locale === 'ko',
@@ -1797,6 +1800,7 @@ export default function FlutterPanel() {
               </Stack>
             ) : null}
 
+            {currentTab === 'settings' ? vscodeContent(ko, 'settings', () => void loadPluginSettings()) : null}
             {currentTab === 'settings' ? (
               <Card title={t.settingsTitle} description={t.settingsDesc}>
                 <Stack gap="sm">

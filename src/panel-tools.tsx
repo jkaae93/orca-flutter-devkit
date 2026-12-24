@@ -172,6 +172,12 @@ function call<T = any>(name: string, params: object = {}): Promise<T> {
 export const scopeKey = () => (scope ? scope.workspaceId + '\n' + scope.root : '')
 export const ide = (action: string, params: object = {}) =>
   call('ide.request', { action, ...params })
+/** Shows configurations that were saved outside this form. */
+export async function reloadProfiles(chosen: boolean) {
+  if (!read(model).loaded) return
+  const [p, profiles] = await Promise.all([ide('profile'), ide('profiles')])
+  patch({ profiles, ...(chosen && p ? { profile: p, args: JSON.stringify(p.args), name: '' } : {}) })
+}
 /** Drives the managed session from the Run card, with the same commands as the editor's keys. */
 export const debug = (op: string) => ide('debug', { op })
 export const review = (action: string, params: object = {}) =>

@@ -17,7 +17,7 @@
 
 ## 실행과 디버깅
 
-- [x] **기기 선택과 반복 실행** — 발견된 기기에서 실행·중지·Hot Reload·Hot Restart를 지원한다. 관리형 실행 구성에는 패키지, 엔트리포인트, flavor, 모드, SDK, 인자를 저장한다. VS Code의 launch.json에서 Dart 실행 구성을 읽는다. 환경 변수와 사전 작업은 적용하지 않고 목록으로 알린다. [실행 패널](../src/panel.tsx) · [실행 구성](../src/panel-tools.tsx)
+- [x] **기기 선택과 반복 실행** — 발견된 기기에서 실행·중지·Hot Reload·Hot Restart를 지원한다. 관리형 실행 구성에는 패키지, 엔트리포인트, flavor, 모드, SDK, 인자를 저장한다. VS Code의 launch.json에서 Dart 실행 구성을 읽는다. 환경 변수와 사전 작업은 적용하지 않고 목록으로 알린다. 프로젝트를 처음 열면 .vscode의 실행 구성과 편집기 설정을 확인하고 골라서 가져올 수 있다. [실행 패널](../src/panel.tsx) · [실행 구성](../src/panel-tools.tsx) · [VS Code 가져오기](../src/vscode-import.ts)
 - [x] **가상 기기 시작** — 실행 구성에서 Flutter가 제공하는 가상 기기를 조회해 부팅을 요청한다. 부팅 요청 후 실행 화면이 기기 목록을 자동 갱신하며, 나타난 기기를 선택할 수 있다. 실제 Orca 워커로 Android 가상 기기를 부팅하고 그 기기에서 앱을 실행했다. [기기 처리](../src/flutter-cli.ts) · [실행 패널](../src/panel.tsx)
 - [x] **소스 디버깅** — 관리형 세션에 디버거를 연결해 줄 중단점, 일시 정지, 단계 실행, 호출 스택, 프레임 변수를 사용한다. Navigator의 F5, F6, F9, F10, F11로 조작하고 멈춘 줄을 표시한다. 실행 전에 저장한 중단점은 첫 화면부터 적용된다. [세션](../src/ide-session.ts) · [디버거 UI](../src/panel-tools.tsx)
 - [x] **고급 디버깅** — 조건부 중단점과 예외 중단 필터를 설정하고, 최상위 프레임의 조사식을 정지할 때마다 평가한다. flutter-tester에서 조건부 중단과 조사식 평가를 확인했다. Android 가상 기기에서 첫 화면 중단점, 단계 실행, 변수 조회, 재시작 뒤 중단을 확인했다. [디버거 UI](../src/panel-tools.tsx)
