@@ -70,7 +70,15 @@ type Test = {
 }
 const mode = atom<Mode>('flutter.tools.mode', 'run')
 export const toolMode = () => read(mode)
-/** The part of these tools on screen: one of the Run tools, or the questions under Agents. */
+/** A question being written. A follow-up has its own, so opening a record never changes another one. */
+type Draft = {
+  question: string
+  logs: string
+  target: string
+  code: Review['code']
+  parentId?: string
+}
+/** The part of these tools on screen: one of the Run tools, or the past questions under Agents. */
 type View = Mode | 'agents'
 let onScreen: () => View | null = () => null
 const blank = () => ({
@@ -134,7 +142,10 @@ const blank = () => ({
   chats: [] as { id: string; title: string }[],
   reviews: [] as Pick<Review, 'id' | 'question' | 'resolved'>[],
   review: null as Review | null,
-  parent: '',
+  asking: false,
+  asked: null as Review | null,
+  followUps: {} as Record<string, Draft>,
+  sendError: '',
   resolved: false,
   notice: '',
   busy: false
@@ -211,13 +222,26 @@ function logs(batch: any) {
     selected: same ? m.selected : []
   })
 }
-async function refresh() {
+export async function refresh() {
   const view = onScreen()
   if (!scope || !view || view === 'run' || polling) return
   const g = generation,
     m = read(model)
   polling = true
   try {
+    if (view !== 'agents' && m.asked?.state === 'waiting') {
+      const answer = await review('get', { id: m.asked.id })
+      const now = read(model)
+      if (now.asked?.id === m.asked.id)
+        patch({
+          asked: answer ?? { ...m.asked, state: 'lost' },
+          // A failed question stays in the box, ready to be sent again.
+          ...(['answered', 'chat'].includes(answer?.state) &&
+          now.question === m.asked.question
+            ? { question: '' }
+            : {})
+        })
+    }
     if (view === 'logcat') {
       if (!m.paused)
         logs(
@@ -403,7 +427,7 @@ export function toolPicker(ko: boolean, device: string | null, extra: string) {
     />
   )
 }
-export function toolsContent(ko: boolean, view: View, ask: () => void) {
+export function toolsContent(ko: boolean, view: View, history: () => void) {
   const m = read(model),
     t = (en: string, kr: string) => (ko ? kr : en)
   const btn = (name: string, fn: () => unknown, disabled = false) => (
@@ -461,6 +485,129 @@ export function toolsContent(ko: boolean, view: View, ask: () => void) {
       )
     })
   }
+  const code = (s: string) => (s ? <Code block>{s}</Code> : null)
+  const loadChats = async () => patch({ chats: await review('chats') })
+  const chatName = (id: string) =>
+    m.chats.find((c) => c.id === id)?.title ?? t('Earlier Orca chat', '이전에 선택한 Orca 채팅')
+  const send = async (draft: Draft, sent: (item: Review) => void) => {
+    const g = generation
+    patch({ sendError: '' })
+    const { parentId, ...rest } = draft
+    const item: Review = {
+      ...rest,
+      id: 'log-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2),
+      answer: '',
+      state: 'waiting',
+      resolved: false,
+      ...(parentId ? { parentId } : {})
+    }
+    try {
+      await review('ask', { item, suggest: false })
+    } catch (e) {
+      if (g !== generation) throw e
+      patch({
+        sendError: String(e).includes('INVALID_QUESTION_OR_ATTACHMENT_SIZE')
+          ? t(
+              'Too long to send. Shorten the question or the attachment.',
+              '내용이 너무 길어 보낼 수 없습니다. 질문이나 첨부 내용을 줄이세요.'
+            )
+          : t('Could not send: ', '질문을 보내지 못했습니다: ') + String(e)
+      })
+      return
+    }
+    sent(item)
+  }
+  const compose = (
+    draft: Draft,
+    change: (part: Partial<Draft>) => void,
+    sent: (item: Review) => void,
+    close: () => void,
+    waiting = false
+  ) => {
+    const blocked =
+      waiting || !draft.question.trim() || (!draft.logs.trim() && !draft.code)
+    const submit = () => send(draft, sent)
+    const fixed = draft.target === 'codex-readonly'
+    return (
+      <Stack gap="xs">
+        {choose(
+          t('Send to', '질문을 받을 에이전트'),
+          draft.target,
+          [
+            { value: 'codex-readonly', label: t('New read-only Codex', '새 읽기 전용 Codex') },
+            ...m.chats.map((c) => ({ value: c.id, label: 'Orca · ' + c.title })),
+            ...(fixed || m.chats.some((c) => c.id === draft.target)
+              ? []
+              : [{ value: draft.target, label: chatName(draft.target) }])
+          ],
+          (target) => change({ target })
+        )}
+        <Text muted>
+          {fixed
+            ? t(
+                'Starts a separate Codex that sees only this question. Agents already at work do not receive it.',
+                '이 질문만 전달받는 별도의 Codex를 실행합니다. 이미 작업 중인 에이전트에게는 전달되지 않습니다.'
+              )
+            : t(
+                'Sends a message to this chat, which keeps its own tools and permissions.',
+                '선택한 채팅에 메시지를 보냅니다. 그 채팅의 도구와 권한이 그대로 적용됩니다.'
+              )}
+        </Text>
+        <Textarea
+          label={t('Question', '질문')}
+          value={draft.question}
+          onChange={(question) => change({ question })}
+          onSubmit={() => {
+            if (!blocked) void act(submit)
+          }}
+        />
+        {m.sendError ? <Text>{m.sendError}</Text> : null}
+        <Row gap="xs" wrap>
+          {btn(t('Ask agent', '에이전트에 질문'), submit, blocked)}
+          {btn(t('Refresh chats', '채팅 조회'), loadChats)}
+          {btn(t('Close', '닫기'), close)}
+        </Row>
+      </Stack>
+    )
+  }
+  const result = (item: Review) => {
+    const chat = item.target === 'codex-readonly' ? '' : chatName(item.target)
+    const states: Record<string, string> = {
+      waiting: t('Waiting for an answer', '답변을 기다리는 중입니다'),
+      answered: t('Answered', '답변을 받았습니다'),
+      chat: t('Sent. Read the answer in that chat.', '질문을 전달했습니다. 답변은 해당 채팅에서 확인하세요'),
+      needsChat: t('Delivery is uncertain. Check that chat.', '전달 여부를 확인하지 못했습니다. 해당 채팅을 확인하세요'),
+      failed: t('No answer. You can ask again.', '답변을 받지 못했습니다. 다시 질문할 수 있습니다'),
+      lost: t('This question is no longer available.', '질문 기록을 찾을 수 없습니다. 다시 질문하세요')
+    }
+    return (
+      <Stack gap="xs">
+        <Text>{item.question}</Text>
+        <Text muted>
+          {(chat || t('Read-only Codex', '읽기 전용 Codex')) + ' · ' + (states[item.state] ?? item.state)}
+        </Text>
+        {item.state === 'needsChat' ? null : code(item.answer)}
+      </Stack>
+    )
+  }
+  const draftFor = (id: string, draft: Draft | null) => {
+    const { [id]: _, ...others } = read(model).followUps
+    patch({ followUps: draft ? { ...others, [id]: draft } : others, sendError: '' })
+  }
+  /** Opens a record with a box to ask on from it. A failed question is asked again instead. */
+  const followUp = (item: Review) => {
+    patch({ review: item })
+    if (read(model).followUps[item.id]) return
+    const again = item.state === 'failed'
+    const parentId = again ? item.parentId : item.id
+    draftFor(item.id, {
+      question: again ? item.question : '',
+      logs: item.logs,
+      target: item.target,
+      code: item.code,
+      ...(parentId ? { parentId } : {})
+    })
+  }
   const attachment = (
     <Stack gap="xs">
       <Textarea
@@ -469,16 +616,57 @@ export function toolsContent(ko: boolean, view: View, ask: () => void) {
         onChange={(evidence) => patch({ evidence })}
       />
       <Row gap="xs" wrap>
-        {view === 'agents' ? null : (
-          <Button size="sm" variant="outline" icon="agent" disabled={!m.evidence.trim()} onPress={ask}>
+        {m.asking ? null : (
+          <Button
+            size="sm"
+            variant="outline"
+            icon="agent"
+            disabled={!m.evidence.trim() || m.busy}
+            onPress={() => {
+              patch({ asking: true, asked: null, sendError: '' })
+              void act(loadChats)
+            }}
+          >
             {t('Ask about this', '이 내용으로 질문')}
           </Button>
         )}
         {btn(t('Share with editor', '에디터와 공유'), share, !m.evidence)}
+        {btn(t('Import shared logs', '공유 로그 가져오기'), async () =>
+          patch({ evidence: await review('attachment') })
+        )}
       </Row>
+      {m.asking ? (
+        <Card title={t('Ask about this attachment', '첨부한 내용으로 질문')}>
+          <Stack gap="xs">
+            {compose(
+              { question: m.question, logs: m.evidence, target: m.target, code: null },
+              ({ question, target }) =>
+                patch({
+                  ...(question === undefined ? {} : { question }),
+                  ...(target === undefined ? {} : { target })
+                }),
+              (asked) => patch({ asked }),
+              () => patch({ asking: false, asked: null, sendError: '' }),
+              m.asked?.state === 'waiting'
+            )}
+            {m.asked ? (
+              <Stack gap="xs">
+                {result(m.asked)}
+                {btn(
+                  t('Continue in question history', '질문 기록에서 이어서 질문'),
+                  () => {
+                    history()
+                    followUp(m.asked!)
+                  },
+                  m.asked.state === 'waiting' || m.asked.state === 'lost'
+                )}
+              </Stack>
+            ) : null}
+          </Stack>
+        </Card>
+      ) : null}
     </Stack>
   )
-  const code = (s: string) => (s ? <Code block>{s}</Code> : null)
   let body
   if (view === 'session') {
     body = (
@@ -1078,76 +1266,29 @@ export function toolsContent(ko: boolean, view: View, ask: () => void) {
       </Stack>
     )
   } else if (view === 'agents') {
+    const follow = m.review ? m.followUps[m.review.id] : undefined
+    const change = (part: Partial<Draft>) => {
+      const id = m.review!.id
+      const draft = read(model).followUps[id]
+      if (draft) patch({ followUps: { ...read(model).followUps, [id]: { ...draft, ...part } } })
+    }
     body = (
       <Stack gap="sm">
         <Card
-          title={m.parent ? t('Follow-up question', '후속 질문') : t('Question', '질문')}
+          title={t('Question history', '질문 기록')}
           description={t(
-            'A question needs an attachment: import shared logs, or attach output under Run. Ask about code with Cmd/Ctrl+K in Dart Navigator.',
-            '첨부 내용이 있어야 질문할 수 있습니다. 공유 로그를 가져오거나 실행 메뉴에서 로그와 테스트 결과를 첨부하세요. 코드에 관한 질문은 Dart Navigator에서 Cmd/Ctrl+K를 누르세요.'
+            'Start a question where you see the problem: Ask about this under Run, or Cmd/Ctrl+K on code in Dart Navigator.',
+            '새 질문은 문제를 확인한 화면에서 시작합니다. 실행 메뉴에서는 이 내용으로 질문을 누르고, 코드는 Dart Navigator에서 Cmd/Ctrl+K를 누르세요.'
           )}
         >
           <Stack gap="xs">
-            {attachment}
-            {btn(t('Import shared logs', '공유 로그 가져오기'), async () =>
-              patch({ evidence: await review('attachment') })
-            )}
-            {choose(
-              t('Agent', '에이전트'),
-              m.target,
-              [
-                {
-                  value: 'codex-readonly',
-                  label: t('Read-only Codex', '읽기 전용 Codex')
-                },
-                ...m.chats.map((c) => ({ value: c.id, label: c.title }))
-              ],
-              (target) => patch({ target })
-            )}
-            {btn(t('Refresh chats', '채팅 조회'), async () =>
-              patch({ chats: await review('chats') })
-            )}
-            <Textarea
-              label={t('Question', '질문')}
-              value={m.question}
-              onChange={(question) => patch({ question })}
-            />
-            {btn(
-              t('Ask agent', '에이전트에 질문'),
-              async () => {
-                const item: Review = {
-                  id:
-                    'log-' +
-                    Date.now().toString(36) +
-                    '-' +
-                    Math.random().toString(36).slice(2),
-                  question: m.question,
-                  code: null,
-                  logs: m.evidence,
-                  target: m.target,
-                  answer: '',
-                  state: 'waiting',
-                  resolved: false,
-                  ...(m.parent ? { parentId: m.parent } : {})
-                }
-                await review('ask', { item, suggest: false })
-                patch({ review: item, parent: '' })
-              },
-              !m.question.trim() ||
-                !m.evidence.trim() ||
-                m.review?.state === 'waiting'
-            )}
-          </Stack>
-        </Card>
-        <Card title={t('Comments', '댓글')}>
-          <Stack gap="xs">
             <Checkbox
-              label={t('Show resolved', '해결된 댓글 보기')}
+              label={t('Show resolved', '해결된 질문 보기')}
               checked={m.resolved}
               onChange={(resolved) => patch({ resolved })}
             />
             {choose(
-              t('Comments', '댓글'),
+              t('Past questions', '지난 질문'),
               m.review?.id ?? '',
               m.reviews
                 .filter((r) => !r.resolved || m.resolved)
@@ -1155,21 +1296,23 @@ export function toolsContent(ko: boolean, view: View, ask: () => void) {
               (id) => {
                 void act(async () => {
                   const r = await review('get', { id })
-                  patch({ review: r, evidence: r?.logs ?? '' })
+                  patch({ review: r, sendError: '' })
                 })
               }
             )}
             {m.review ? (
               <Stack gap="xs">
-                {code(m.review.answer || m.review.state)}
+                {result(m.review)}
                 <Row wrap>
-                  {btn(t('Follow up', '후속 질문'), () =>
-                    patch({
-                      parent: m.review!.id,
-                      question: '',
-                      target: m.review!.target,
-                      evidence: m.review!.logs
-                    })
+                  {btn(
+                    m.review.state === 'failed'
+                      ? t('Ask again', '다시 질문')
+                      : t('Follow up', '후속 질문'),
+                    async () => {
+                      followUp(m.review!)
+                      await loadChats()
+                    },
+                    m.review.state === 'waiting' || Boolean(m.followUps[m.review.id])
                   )}
                   {btn(
                     t('Pin', '고정'),
@@ -1193,9 +1336,30 @@ export function toolsContent(ko: boolean, view: View, ask: () => void) {
                   )}
                   {btn(t('Delete', '삭제'), async () => {
                     await review('save', { action: 'delete', item: m.review })
-                    patch({ review: null, parent: '' })
+                    draftFor(m.review!.id, null)
+                    patch({ review: null })
                   })}
                 </Row>
+                {follow ? (
+                  <Stack gap="xs">
+                    {follow.code ? <Text muted>{t('Code: ', '첨부한 코드: ') + follow.code.path}</Text> : null}
+                    {code(follow.code?.text ?? '')}
+                    <Textarea
+                      label={t('Question attachment', '질문 첨부')}
+                      value={follow.logs}
+                      onChange={(logs) => change({ logs })}
+                    />
+                    {compose(
+                      follow,
+                      change,
+                      (item) => {
+                        draftFor(m.review!.id, null)
+                        patch({ review: item })
+                      },
+                      () => draftFor(m.review!.id, null)
+                    )}
+                  </Stack>
+                ) : null}
               </Stack>
             ) : null}
           </Stack>

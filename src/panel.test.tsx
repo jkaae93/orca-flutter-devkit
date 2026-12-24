@@ -428,17 +428,28 @@ test('shows which required checks are left and opens what needs work', async () 
   assert.deepEqual(panel.refusals, [])
 })
 
-test('the Agents tab holds progress, questions and comments', async () => {
+test('questions are asked where the problem shows, and the Agents tab keeps progress and history', async () => {
   const asked: any[] = []
-  const comment = { id: 'c', question: 'Why slow?', answer: 'Because', state: 'answered', target: 'chat', logs: 'E old', code: null, resolved: false }
+  const tree = () => JSON.stringify(panel!.tree())
+  const settle = (ms = 30) => new Promise((done) => setTimeout(done, ms))
+  const old = { id: 'c', question: 'Why slow?', answer: 'Because', state: 'answered', target: 'chat', logs: 'E old', code: null, resolved: false }
+  const other = { ...old, id: 'd', question: 'About code', logs: '', target: 'codex-readonly', code: { path: 'lib/a.dart', text: 'build()', start: 0, bufferHash: '', prefix: '', suffix: '' } }
+  const answers: Record<string, any> = { c: old, d: other }
+  let refuse = false
   const host = mockHost({
     requests: {
       'flutter.state': () => makeState(),
       'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
       'review.logs': () => null,
-      'review.list': () => [comment],
-      'review.get': (q: any) => (q.id === 'c' ? comment : null),
-      'review.ask': (q: any) => (asked.push(q.item), q.item.id),
+      'review.list': () => Object.values(answers),
+      'review.get': (q: any) => answers[q.id] ?? null,
+      'review.chats': () => [{ id: 'chat', title: 'Main chat' }],
+      'review.ask': (q: any) => {
+        if (refuse) throw Error('INVALID_QUESTION_OR_ATTACHMENT_SIZE')
+        asked.push(q.item)
+        answers[q.item.id] = { ...q.item, state: 'answered', answer: 'Answer ' + asked.length }
+        return q.item.id
+      },
       'ide.request': (input: unknown) => {
         const q = input as any
         if (q.action === 'agents')
@@ -456,11 +467,26 @@ test('the Agents tab holds progress, questions and comments', async () => {
   })
   panel = await mount(panelModule, { host, locale: 'ko-KR' })
   await panel.select({ label: '실행 도구' }, 'logcat')
-  // Logcat only collects; what it attached goes along to the question.
   assert.equal(panel.find({ label: '질문' }), null)
   await panel.type({ label: '질문 첨부' }, 'E crash')
   await panel.press({ text: '이 내용으로 질문' })
-  await new Promise((done) => setTimeout(done, 30))
+  await settle()
+  await panel.type({ label: '질문' }, '원인이 뭐예요?')
+  // A question that could not be sent stays in the box.
+  refuse = true
+  await panel.press({ text: '에이전트에 질문' })
+  await settle()
+  assert.ok(panel.find({ text: '내용이 너무 길어 보낼 수 없습니다. 질문이나 첨부 내용을 줄이세요.' }))
+  refuse = false
+  await panel.press({ text: '에이전트에 질문' })
+  await settle()
+  assert.deepEqual([asked[0].question, asked[0].logs, asked[0].target], ['원인이 뭐예요?', 'E crash', 'codex-readonly'])
+  assert.ok(tree().includes('Answer 1'))
+  // Reading history leaves the question being written, and its attachment, alone.
+  await panel.type({ label: '질문' }, '새 질문')
+  await panel.press({ label: '에이전트' })
+  await settle()
+  assert.equal(panel.find({ label: '질문' }), null)
   const row = (state: string, ago: number) =>
     agentLine({ id: '', title: '', state, since: 1e9 - ago * 60000, workspace: '', tool: '', detail: '', commands: 0, helpers: 0 } as any, 1e9, true)
   assert.deepEqual(
@@ -471,14 +497,50 @@ test('the Agents tab holds progress, questions and comments', async () => {
     assert.ok(panel.find({ text }), text)
   for (const label of ['오케스트레이션 작업 5개 중 3개 완료', '체크리스트 12개 중 7개 완료'])
     assert.ok(JSON.stringify(panel.tree()).includes(label), label)
-  await panel.type({ label: '질문' }, '원인이 뭐예요?')
-  await panel.press({ text: '에이전트에 질문' })
-  await new Promise((done) => setTimeout(done, 30))
-  assert.deepEqual([asked[0].question, asked[0].logs], ['원인이 뭐예요?', 'E crash'])
-  await panel.select({ label: '댓글' }, 'c')
-  await new Promise((done) => setTimeout(done, 30))
-  assert.ok(JSON.stringify(panel.tree()).includes('Because'))
+  await panel.select({ label: '지난 질문' }, 'c')
+  await settle()
+  assert.ok(tree().includes('Because'))
   await panel.press({ text: '후속 질문' })
+  await settle()
+  await panel.type({ label: '질문' }, '다음은?')
+  // Each record keeps its own follow-up.
+  await panel.select({ label: '지난 질문' }, 'd')
+  await settle()
+  assert.equal(panel.find({ label: '질문' }), null)
+  await panel.press({ text: '후속 질문' })
+  await settle()
+  await panel.type({ label: '질문' }, '이 코드는?')
+  await panel.press({ text: '에이전트에 질문' })
+  await settle()
+  assert.deepEqual([asked[1].parentId, asked[1].code.path, asked[1].target], ['d', 'lib/a.dart', 'codex-readonly'])
+  await panel.select({ label: '지난 질문' }, 'c')
+  await settle()
+  await panel.press({ text: '에이전트에 질문' })
+  await settle()
+  assert.deepEqual([asked[2].question, asked[2].parentId, asked[2].logs, asked[2].target], ['다음은?', 'c', 'E old', 'chat'])
+  await panel.press({ label: '실행' })
+  await settle()
+  await panel.press({ text: '에이전트에 질문' })
+  await settle()
+  assert.deepEqual([asked[3].question, asked[3].logs, asked[3].parentId], ['새 질문', 'E crash', undefined])
+  // Continuing from an answer opens its record with an empty follow-up.
+  await panel.press({ text: '질문 기록에서 이어서 질문' })
+  await settle()
+  await panel.type({ label: '질문' }, '더 자세히')
+  await panel.press({ text: '에이전트에 질문' })
+  await settle()
+  assert.deepEqual([asked[4].question, asked[4].parentId], ['더 자세히', asked[3].id])
+  // A failed question is asked again as it was, not as a follow-up of the failure.
+  answers.e = { ...old, id: 'e', question: '실패한 질문', state: 'failed', answer: 'CODEX_FAILED' }
+  await panel.press({ label: '에이전트' })
+  await settle()
+  await panel.select({ label: '지난 질문' }, 'e')
+  await settle()
+  await panel.press({ text: '다시 질문' })
+  await settle()
+  await panel.press({ text: '에이전트에 질문' })
+  await settle()
+  assert.deepEqual([asked[5].question, asked[5].parentId], ['실패한 질문', undefined])
   await panel.press({ label: '작업 현황' })
   assert.ok(!JSON.stringify(panel.tree()).includes('Fix login'))
   assert.deepEqual(panel.errors, [])
