@@ -34,6 +34,22 @@ function adbBinary() {
       .find(existsSync) ?? 'adb'
   )
 }
+/** Puts stdin, as UTF-8, on the system clipboard. */
+export function clipboardCommand(platform: string) {
+  if (platform === 'darwin') return ['/usr/bin/env', 'LC_CTYPE=UTF-8', '/usr/bin/pbcopy']
+  if (platform === 'win32')
+    return [
+      'powershell.exe',
+      '-NoProfile',
+      '-Command',
+      '[Console]::InputEncoding = New-Object Text.UTF8Encoding $false; Set-Clipboard -Value ([Console]::In.ReadToEnd())'
+    ]
+  return [
+    'sh',
+    '-c',
+    'if [ -n "$WAYLAND_DISPLAY" ]; then wl-copy; else xclip -selection clipboard; fi >/dev/null 2>&1'
+  ]
+}
 export function registerReviews(
   orca: OrcaWorkerApi,
   execute: typeof spawnCli = spawnCli
@@ -112,6 +128,17 @@ export function registerReviews(
       sharedLogs.set(key, req.text)
     }
     return sharedLogs.get(key) ?? ''
+  })
+  // Panels have no clipboard of their own. The text goes through stdin, so it is not in the process list.
+  orca.panels.handle('review.copy', async (raw) => {
+    const req = raw as Scope & { text: string }
+    await verify(req)
+    if (typeof req.text !== 'string' || Buffer.byteLength(req.text) > 1048576)
+      throw new Error('LIMIT_EXCEEDED')
+    const [bin, ...args] = clipboardCommand(process.platform)
+    const res = await execute(bin, args, { cwd: req.root, stdin: req.text, timeoutMs: 10000 })
+    if (res.code !== 0) throw new Error('CLIPBOARD_UNAVAILABLE')
+    return true
   })
   orca.panels.handle('review.devices', async (raw) => {
     const scope = raw as Scope
