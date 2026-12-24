@@ -67,6 +67,8 @@ type Test = {
   cases: TestCase[]
   output: string
 }
+/** Orca does not draw a Select that has an empty option value. */
+const everything = 'all'
 const mode = atom<Mode>('flutter.tools.mode', 'run')
 export const toolMode = () => read(mode)
 let onScreen: () => Mode | null = () => null
@@ -1118,12 +1120,12 @@ export function toolsContent(ko: boolean, view: Mode) {
         )}
         {choose(
           t('Android application', 'Android 앱'),
-          m.uid,
+          m.uid || everything,
           [
-            { value: '', label: t('Entire device', '기기 전체') },
+            { value: everything, label: t('Entire device', '기기 전체') },
             ...m.apps.map((a) => ({ value: a.uid, label: a.name }))
           ],
-          (uid) => patch({ uid })
+          (uid) => patch({ uid: uid === everything ? '' : uid })
         )}
         <Row wrap>
           {btn(
@@ -1165,12 +1167,12 @@ export function toolsContent(ko: boolean, view: Mode) {
         )}
         {choose(
           t('Priority', '로그 레벨'),
-          m.level,
+          m.level || everything,
           [
-            { value: '', label: t('All', '전체') },
+            { value: everything, label: t('All', '전체') },
             ...'VDIWEF'.split('').map(option)
           ],
-          (level) => patch({ level, offset: 0 })
+          (level) => patch({ level: level === everything ? '' : level, offset: 0 })
         )}
         {shown.map((r) => (
           <Checkbox

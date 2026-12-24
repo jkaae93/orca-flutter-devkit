@@ -430,6 +430,7 @@ test('shows which required checks are left and opens what needs work', async () 
 
 test('an attachment is copied for any chat, and the Agents tab shows progress', async () => {
   const copied: string[] = []
+  const started: any[] = []
   const tree = () => JSON.stringify(panel!.tree())
   const settle = (ms = 30) => new Promise((done) => setTimeout(done, ms))
   let refuse = false
@@ -437,7 +438,14 @@ test('an attachment is copied for any chat, and the Agents tab shows progress', 
     requests: {
       'flutter.state': () => makeState(),
       'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
-      'review.logs': () => null,
+      'review.devices': () => ['phone'],
+      'review.apps': () => [{ name: 'app', uid: '10123' }],
+      'review.logs': (q: any) => {
+        if (q.action === 'start') started.push(q)
+        return started.length
+          ? { id: 's', serial: 'phone', state: 'live', rows: [{ seq: 1, text: '12-24 10:00:00.000 1 1 I app: hello' }] }
+          : null
+      },
       'review.copy': (q: any) => {
         if (refuse) throw Error('CLIPBOARD_UNAVAILABLE')
         copied.push(q.text)
@@ -460,6 +468,19 @@ test('an attachment is copied for any chat, and the Agents tab shows progress', 
   })
   panel = await mount(panelModule, { host, locale: 'ko-KR' })
   await panel.select({ label: '실행 도구' }, 'logcat')
+  // Orca refuses a Select with an empty option value.
+  assert.ok(!/"value":""\s*,\s*"label"/.test(tree()))
+  await panel.press({ text: '기기 조회' })
+  await settle()
+  await panel.select({ label: 'Android 앱' }, '10123')
+  await panel.select({ label: 'Android 앱' }, 'all')
+  await panel.press({ text: '수집 시작' })
+  await settle()
+  assert.equal(started.at(-1).uid, '')
+  await panel.select({ label: '로그 레벨' }, 'E')
+  assert.equal(panel.find({ label: '12-24 10:00:00.000 1 1 I app: hello' }), null)
+  await panel.select({ label: '로그 레벨' }, 'all')
+  assert.ok(panel.find({ label: '12-24 10:00:00.000 1 1 I app: hello' }))
   assert.equal(panel.find({ label: '질문' }), null)
   await panel.type({ label: '첨부 내용' }, 'E crash')
   refuse = true
