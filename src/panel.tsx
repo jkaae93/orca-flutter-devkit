@@ -1,6 +1,6 @@
 import { browserIconPath } from './browser-icons'
 import { debug, setupTools, toolMode, toolPicker, toolsContent, toolsWorkspace } from './panel-tools'
-import { lookForVscode, vscodeContent } from './panel-vscode'
+import { lookForVscode, setupVscode, vscodeContent } from './panel-vscode'
 import { progressContent, refreshAgents, setupAgents } from './panel-agents'
 import { refreshWork, setupWork, workContent } from './panel-work'
 import {
@@ -180,8 +180,8 @@ function acceptState(next: FlutterState) {
     previous.workspacePath !== next.project.workspacePath
   toolsWorkspace(next)
   set(stateAtom, next)
+  void lookForVscode()
   if (changed) {
-    void lookForVscode()
     browserGeneration++
     dirtyFolders.clear()
     set(directories, {})
@@ -263,6 +263,7 @@ export function setup(ctx: PanelContext): void {
     const tab = read(activeTabAtom)
     return tab === 'run' ? toolMode() : null
   })
+  setupVscode()
   setupAgents(ctx, () => read(activeTabAtom) === 'agents')
   setupWork(ctx, () => read(activeTabAtom) === 'work')
   ctx.subscriptions.push(

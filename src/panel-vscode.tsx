@@ -22,9 +22,16 @@ const patch = (part: Partial<Model>) => set(model, { ...read(model), ...part })
 /** A Select cannot have an empty option value. */
 const keep = ':keep'
 
+let looked: string | null = null
+/** A reloaded panel keeps its atoms, so it has to look again by itself. */
+export function setupVscode() {
+  looked = null
+}
 /** Looks for a .vscode folder when a workspace opens, to offer its settings once. */
 export async function lookForVscode() {
   const scope = scopeKey()
+  if (looked === scope) return
+  looked = scope
   set(model, { ...blank(), scope })
   if (!scope) return
   try {
