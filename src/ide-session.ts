@@ -1,11 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { coverageReport } from './ide-discovery'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, isAbsolute } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { connectInspector } from './ide-dtd'
 import { SdkPeer } from './sdk-peer'
 
@@ -20,6 +20,24 @@ export type Profile = {
   args: string[]
   autoReload: boolean
 }
+/** The file a `package:` address names, from the nearest package configuration. */
+export function packageFile(cwd: string, uri: string) {
+  const match = /^package:([^/]+)\/(.+)$/.exec(uri)
+  if (!match) return uri
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    const config = join(dir, '.dart_tool', 'package_config.json')
+    if (existsSync(config)) {
+      const found = JSON.parse(readFileSync(config, 'utf8')).packages?.find(
+        (p: { name: string }) => p.name === match[1]
+      )
+      if (!found) return uri
+      const slash = (s: string) => (s.endsWith('/') ? s : s + '/')
+      const base = new URL(slash(found.rootUri), pathToFileURL(config))
+      return new URL(match[2], new URL(slash(found.packageUri ?? 'lib/'), base)).href
+    }
+    if (dir === dirname(dir)) return uri
+  }
+}
 export class AppRun {
   readonly id = randomUUID()
   state = 'starting'
@@ -30,6 +48,8 @@ export class AppRun {
   inspector = ''
   vm = ''
   sourceNavigation = false
+  /** Why the Inspector's last request to open a source failed. */
+  sourceProblem = ''
   readonly verified = new Map<string, number[]>()
   private dtd?: WebSocket
   error = ''
@@ -42,14 +62,22 @@ export class AppRun {
     state: string
     thread: number
     epoch: number
+    /** Where the app is paused: the innermost frame in this workspace. Lines count from 1. */
+    at?: { path: string; line: number }
   } = { state: 'off', thread: 0, epoch: 0 }
+  /** Attach the debugger as soon as the app has a VM service. */
+  autoDebug = false
   constructor(
     readonly cwd: string,
     readonly bin: string,
     readonly profile: Profile,
-    reveal?: (uri: string, line: number, column: number) => Promise<void>,
-    private changed: () => void = () => {}
+    private reveal?: (uri: string, line: number, column: number) => Promise<void>,
+    private changed: () => void = () => {},
+    private owns: (path: string) => boolean = () => true,
+    /** The app waits at its first line, so breakpoints in the first frame work. */
+    waits = false
   ) {
+    this.autoDebug = waits
     const p = profile
     this.child = spawn(
       bin,
@@ -58,6 +86,7 @@ export class AppRun {
         '--machine',
         ...(p.mode === 'release' ? [] : ['--devtools']),
         '--' + p.mode,
+        ...(waits ? ['--start-paused'] : []),
         '-t',
         p.entry,
         ...(p.device ? ['-d', p.device] : []),
@@ -94,12 +123,20 @@ export class AppRun {
         if (m.event === 'app.debugPort') this.vm = v.wsUri
         if (m.event === 'app.dtd' && reveal) {
           this.dtd?.close()
-          this.dtd = connectInspector(v.uri, reveal, (ready) => {
-            this.sourceNavigation = ready
-          })
+          this.dtd = connectInspector(
+            v.uri,
+            reveal,
+            (uri) => packageFile(this.cwd, uri),
+            (ready, problem = '') => {
+              this.sourceNavigation = ready
+              this.sourceProblem = problem
+            }
+          )
         }
         if (m.event === 'app.stop') this.end(this.state === 'starting')
-        if (['app.start', 'app.started', 'app.stop'].includes(m.event))
+        if (['app.start', 'app.debugPort', 'app.started', 'app.stop'].includes(
+            m.event
+          ))
           this.changed()
       }
     })
@@ -200,10 +237,50 @@ export class AppRun {
     this.debug.peer?.stop()
     this.child.kill()
   }
+  private breakpointFiles = new Map<number, string>()
+  private async sendBreakpoints(peer: SdkPeer, path: string, breakpoints: Breakpoint[]) {
+    this.verified.delete(path)
+    const result = await peer.request('setBreakpoints', { source: { path }, breakpoints })
+    for (const bp of result?.breakpoints ?? []) {
+      if (bp.id != null) this.breakpointFiles.set(bp.id, path)
+      if (bp.verified) this.verified.set(path, [...(this.verified.get(path) ?? []), bp.line])
+    }
+    return result
+  }
+  async setBreakpoints(path: string, breakpoints: Breakpoint[]) {
+    return this.debug.peer && this.sendBreakpoints(this.debug.peer, path, breakpoints)
+  }
+  private moved(state: string) {
+    this.debug.state = state
+    this.debug.at = undefined
+    this.debug.epoch++
+    this.changed()
+  }
+  /** Shows the paused line, skipping frames of the SDK and of packages. */
+  private async locate(peer: SdkPeer, threadId: number, epoch: number) {
+    try {
+      const { stackFrames = [] } = await peer.request('stackTrace', { threadId, levels: 30 })
+      const frame = stackFrames.find((f: any) => f.source?.path && this.owns(f.source.path))
+      if (!frame || epoch !== this.debug.epoch) return
+      this.debug.at = { path: frame.source.path, line: frame.line }
+      this.changed()
+      await this.reveal?.(
+        pathToFileURL(frame.source.path).href,
+        frame.line - 1,
+        Math.max(0, (frame.column ?? 1) - 1)
+      )
+    } catch (e) {
+      this.log(String(e))
+    }
+  }
   async attach(breakpoints: Map<string, Breakpoint[]>) {
     if (!this.vm || this.debug.peer) throw Error('Debugger unavailable')
-    this.debug.state = 'connecting'
+    this.moved('connecting')
     const dart = isAbsolute(this.bin) ? join(dirname(this.bin), 'dart') : 'dart'
+    let configured = () => {}
+    const ready = new Promise<void>((done) => {
+      configured = done
+    })
     const peer = new SdkPeer(
       dart,
       ['debug_adapter'],
@@ -213,41 +290,42 @@ export class AppRun {
         if (ev === 'initialized')
           void (async () => {
             for (const [path, lines] of breakpoints)
-              await peer.request('setBreakpoints', {
-                source: { path },
-                breakpoints: lines
-              })
+              await this.sendBreakpoints(peer, path, lines)
             await peer.request('setExceptionBreakpoints', {
               filters: this.exceptions === 'None' ? [] : [this.exceptions]
             })
             await peer.request('configurationDone', {})
+            configured()
           })().catch((e) => {
             this.error = String(e)
             peer.stop()
           })
-        if (ev === 'breakpoint' && b?.breakpoint?.source?.path) {
+        // Dart names the breakpoint only by the id it answered with.
+        const file = b?.breakpoint?.source?.path ?? this.breakpointFiles.get(b?.breakpoint?.id)
+        if (ev === 'breakpoint' && file) {
           const bp = b.breakpoint,
-            path = bp.source.path,
+            path = file,
             lines = (this.verified.get(path) ?? []).filter((n) => n !== bp.line)
           if (bp.verified && b.reason !== 'removed') lines.push(bp.line)
           this.verified.set(path, lines)
         }
-        if (ev === 'stopped') {
-          this.debug.state = 'paused'
+        // An app started for debugging waits here until the breakpoints are set.
+        if (ev === 'stopped' && b.reason === 'entry')
+          void ready
+            .then(() => peer.request('continue', { threadId: b.threadId }))
+            .catch((e) => this.log(String(e)))
+        else if (ev === 'stopped') {
+          this.moved('paused')
           this.debug.thread = b.threadId
-          this.debug.epoch++
+          void this.locate(peer, b.threadId, this.debug.epoch)
         }
-        if (ev === 'continued') {
-          this.debug.state = 'running'
-          this.debug.epoch++
-        }
+        if (ev === 'continued') this.moved('running')
         if (ev === 'terminated') peer.stop()
       },
       () => {
         this.debug.peer = undefined
         this.verified.clear()
-        this.debug.state = 'off'
-        this.debug.epoch++
+        this.moved('off')
       }
     )
     this.debug.peer = peer
@@ -264,7 +342,7 @@ export class AppRun {
         vmServiceUri: this.vm,
         deviceId: this.profile.device || undefined
       })
-      if (this.debug.state === 'connecting') this.debug.state = 'running'
+      if (this.debug.state === 'connecting') this.moved('running')
     } catch (e) {
       peer.stop()
       throw e
@@ -287,7 +365,8 @@ export class TestRun {
     bin: string,
     readonly file: string,
     readonly name: string,
-    coverage = false
+    coverage = false,
+    files: string[] = file ? [file] : []
   ) {
     const reportDir = coverage
       ? mkdtempSync(join(tmpdir(), 'orca-coverage-'))
@@ -301,7 +380,7 @@ export class TestRun {
         '--machine',
         ...(coverage ? ['--coverage', '--coverage-path', reportPath] : []),
         ...(name ? ['--name', pattern] : []),
-        ...(file ? [file] : [])
+        ...files
       ],
       { cwd }
     )

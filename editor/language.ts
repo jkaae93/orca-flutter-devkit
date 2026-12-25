@@ -5,16 +5,19 @@ import {
   client,
   offset,
   position,
-  replaceText,
   type Pos
 } from './ide-client'
+import type { CodeSurface, SurfaceDiagnostic } from './surface'
+import { placeholderName } from './surface-commands'
+import { replaceInProject } from './replace-ui'
 
 export function languageEditor(
-  editor: HTMLTextAreaElement,
-  highlight: HTMLElement
+  editor: CodeSurface,
+  notify: (message: string) => void = () => {}
 ) {
   const request = client(),
     bar = document.getElementById('language-tools') as HTMLDetailsElement
+  const summary = bar.querySelector('summary')!
   const content = el('div', bar),
     file = el('input', content)
   file.placeholder = 'lib/main.dart'
@@ -50,40 +53,53 @@ export function languageEditor(
     composing = false,
     disposed = false
   let diagnostics: any[] = []
-  const goto = (p: Pos, end?: Pos) => {
+  // LSP DiagnosticSeverity, which counts from 1.
+  const severities: Record<number, SurfaceDiagnostic['severity']> = {
+    1: 'error',
+    2: 'warning',
+    3: 'info',
+    4: 'hint'
+  }
+  const goto = (p: Pos, end?: Pos, scrollTop?: number | null) => {
     const start = offset(editor.value, p)
-    editor.focus()
-    editor.setSelectionRange(start, end ? offset(editor.value, end) : start)
-    editor.scrollTop = Math.max(
-      0,
-      p.line * (parseFloat(getComputedStyle(editor).lineHeight) || 20) -
-        editor.clientHeight / 3
-    )
-    editor.dispatchEvent(new Event('scroll'))
+    editor.reveal(start, end ? offset(editor.value, end) : start, scrollTop)
   }
   async function bind() {
     const selectedPath = file.value.trim()
     const text = editor.value,
       v = ++version
-    const res = await request('bind', {
-      file: selectedPath,
+    await bound(
+      selectedPath,
       text,
-      version: v
-    })
+      await request('bind', { file: selectedPath, text, version: v })
+    )
+  }
+  async function bound(selectedPath: string, text: string, res: any) {
     boundPath = selectedPath
     uri = res.uri
     last = text
+    file.value = selectedPath
     status.textContent = selectedPath
+    summary.textContent = 'Dart tools · ' + selectedPath
     document.dispatchEvent(
       new CustomEvent('dart-bound', { detail: selectedPath })
     )
-    if (res.location) {
-      goto(res.location, res.location.end)
-      if (res.location.scroll != null) editor.scrollTop = res.location.scroll
-    }
+    if (res.location) goto(res.location, res.location.end, res.location.scroll)
     await sync()
   }
   add('Bind Dart file', bind)
+  /** Binds without asking when the worker is sure which file this is; otherwise nothing changes. */
+  let attempt: Promise<void> = Promise.resolve()
+  function autoBind() {
+    attempt = attempt
+      .then(async () => {
+        if (uri || disposed) return
+        const text = editor.value
+        const res = await request('autoBind', { text, version: ++version })
+        if (res) await bound(res.file, text, res)
+      })
+      .catch(error)
+  }
   const korean = orca.locale?.startsWith('ko')
   const files = el('datalist', content)
   files.id = 'workspace-dart-files'
@@ -173,13 +189,38 @@ export function languageEditor(
         search.value
     )
       return find()
-    replaceText(
-      editor,
-      editor.selectionStart,
-      editor.selectionEnd,
-      replacement.value
-    )
+    editor.replace(editor.selectionStart, editor.selectionEnd, replacement.value)
     find()
+  })
+  const scope = el('input', actions)
+  scope.placeholder = korean ? '대상 경로 (예: lib/**, !*.g.dart)' : 'Paths (e.g. lib/**, !*.g.dart)'
+  scope.setAttribute('aria-label', korean ? '프로젝트 전체 바꾸기 대상 경로' : 'Paths for project replace')
+  const option = (text: string) => {
+    const row = el('label', actions),
+      box = document.createElement('input')
+    box.type = 'checkbox'
+    row.append(box, ' ' + text)
+    return box
+  }
+  const ignoreCase = option(korean ? '대소문자 무시' : 'Ignore case'),
+    word = option(korean ? '단어 단위' : 'Whole word'),
+    regex = option(korean ? '정규식' : 'Regex')
+  replaceInProject({
+    add,
+    results,
+    status,
+    error,
+    request,
+    query: () => ({
+      find: search.value,
+      replace: replacement.value,
+      paths: scope.value,
+      ignoreCase: ignoreCase.checked,
+      word: word.checked,
+      regex: regex.checked
+    }),
+    // The worker compares this document with the saved file, so it has to know the latest text.
+    ready: () => sync()
   })
   search.onkeydown = (e) => {
     if (e.key === 'Enter') {
@@ -187,20 +228,7 @@ export function languageEditor(
       find()
     }
   }
-  editor.addEventListener('keydown', (e) => {
-    if (
-      !e.isComposing &&
-      (e.metaKey || e.ctrlKey) &&
-      !e.shiftKey &&
-      !e.altKey &&
-      e.key.toLowerCase() === 'p'
-    ) {
-      e.preventDefault()
-      bar.open = true
-      file.focus()
-      file.select()
-      return
-    }
+  editor.on('keydown', (e) => {
     if (
       !e.isComposing &&
       (e.metaKey || e.ctrlKey) &&
@@ -234,14 +262,14 @@ export function languageEditor(
     clearTimeout(timer)
     timer = window.setTimeout(() => sync().catch(error), 100)
   }
-  editor.addEventListener('compositionstart', () => {
+  editor.on('compositionstart', () => {
     composing = true
   })
-  editor.addEventListener('compositionend', () => {
+  editor.on('compositionend', () => {
     composing = false
     changed()
   })
-  editor.addEventListener('input', changed)
+  editor.on('input', changed)
   async function query(method: string, params: object = {}) {
     if (!uri) throw Error('Bind Dart file first')
     const text = editor.value
@@ -315,54 +343,16 @@ export function languageEditor(
     results.textContent =
       v?.signatures?.map((s: any) => s.label).join('\n') ?? ''
   })
-  let hoverTimer = 0,
-    hoverSequence = 0
-  editor.addEventListener('mousemove', (e) => {
-    const seq = ++hoverSequence
-    clearTimeout(hoverTimer)
-    if (!uri || composing || e.buttons) return
-    hoverTimer = window.setTimeout(async () => {
-      const oldInput = editor.style.pointerEvents,
-        oldHighlight = highlight.style.pointerEvents
-      let point: Range | null = null
-      try {
-        editor.style.pointerEvents = 'none'
-        highlight.style.pointerEvents = 'auto'
-        point = document.caretRangeFromPoint(e.clientX, e.clientY)
-      } finally {
-        editor.style.pointerEvents = oldInput
-        highlight.style.pointerEvents = oldHighlight
-      }
-      if (!point || !highlight.contains(point.startContainer)) return
-      const before = document.createRange()
-      before.selectNodeContents(highlight)
-      before.setEnd(point.startContainer, point.startOffset)
-      const index = before.toString().length
-      const diag = diagnostics.find(
-        (d) =>
-          offset(editor.value, d.range.start) <= index &&
-          index < offset(editor.value, d.range.end)
-      )
-      if (diag) {
-        editor.title = diag.message
-        return
-      }
-      try {
-        const result = await query('hover', {
-          position: position(editor.value, index)
-        })
-        if (seq === hoverSequence) editor.title = result?.contents?.value ?? ''
-      } catch {
-        if (seq === hoverSequence) editor.title = ''
-      }
-    }, 450)
-  })
-  editor.addEventListener('mouseleave', () => {
-    clearTimeout(hoverTimer)
-    hoverSequence++
-    editor.title = ''
-  })
-  editor.addEventListener('keydown', (e) => {
+  editor.hover = async (at) => {
+    if (!uri || composing) return ''
+    try {
+      const result = await query('hover', { position: position(editor.value, at) })
+      return result?.contents?.value ?? ''
+    } catch {
+      return ''
+    }
+  }
+  editor.on('keydown', (e) => {
     if (e.key !== 'F8' || e.isComposing || !diagnostics.length) return
     e.preventDefault()
     const sorted = [...diagnostics].sort(
@@ -379,17 +369,111 @@ export function languageEditor(
       ) ?? sorted[0]
     goto(d.range.start, d.range.end)
   })
-  function editResult(edit: any, base: string, label: string) {
-    if (!edit) {
-      status.textContent = 'No edit'
-      return
-    }
+  function changesOf(edit: any) {
     const changes = Object.entries(edit.changes ?? {}).map(([uri, edits]) => ({
       uri,
       edits: edits as any[]
     }))
     for (const d of edit.documentChanges ?? [])
       changes.push({ uri: d.textDocument?.uri, edits: d.edits ?? [] })
+    return changes
+  }
+  function applyEdits(list: any[], base: string) {
+    let next = base,
+      limit = base.length
+    const edits = list
+      .map((e, i) => ({
+        i,
+        a: offset(base, e.range.start),
+        b: offset(base, e.range.end),
+        s: e.newText
+      }))
+      // Edits at the same place keep their order, so they are applied back to front.
+      .sort((x, y) => y.a - x.a || y.i - x.i)
+    for (const e of edits) {
+      if (e.b > limit || e.b < e.a) throw Error('Overlapping edits')
+      next = next.slice(0, e.a) + e.s + next.slice(e.b)
+      limit = e.a
+    }
+    editor.replaceAll(next)
+  }
+  const actionNames: Record<string, string> = {
+    'Extract Widget': '위젯 추출',
+    'Extract Method': '메서드 추출',
+    'Extract Local Variable': '지역 변수 추출',
+    'Convert to StatefulWidget': 'StatefulWidget으로 변환',
+    'Convert to StatelessWidget': 'StatelessWidget으로 변환',
+    'Remove this widget': '이 위젯 제거',
+    'Swap with parent': '부모 위젯과 교체',
+    'Swap with child': '자식 위젯과 교체',
+    'Move widget up': '위젯을 위로 이동',
+    'Move widget down': '위젯을 아래로 이동',
+    'Organize Imports': 'import 정리',
+    'Sort Members': '멤버 정렬',
+    'Fix All': '모두 수정'
+  }
+  /** Fixes and refactorings at the cursor, fixes first. `run` applies one and returns what it did. */
+  async function codeActions() {
+    const base = editor.value
+    const list = await query('codeAction', {
+      range: {
+        start: position(base, editor.selectionStart),
+        end: position(base, editor.selectionEnd)
+      },
+      context: { diagnostics }
+    })
+    const rank = (kind = '') => ['quickfix', 'refactor', 'source'].indexOf(kind.split('.')[0])
+    const usable = ((list ?? []) as any[]).filter(
+      (a) => !a.edit || changesOf(a.edit).every((c) => c.uri?.endsWith('.dart'))
+    )
+    return usable
+      .map((action, i) => ({ action, i }))
+      .sort((a, b) => rank(a.action.kind) - rank(b.action.kind) || a.i - b.i)
+      .map(({ action }) => {
+        const title: string = korean ? (actionNames[action.title] ?? action.title) : action.title
+        return {
+          title,
+          kind: String(action.kind ?? '').split('.')[0],
+          async run() {
+            const unchanged = () => {
+              if (editor.value !== base) throw Error('Document changed')
+            }
+            unchanged()
+            // A bare command carries its name as a string; a code action wraps the command.
+            const command = typeof action.command === 'string' ? action : action.command
+            const edit =
+              action.edit ??
+              (await request('command', {
+                command: command.command,
+                args: command.arguments ?? [],
+                version
+              }))
+            unchanged()
+            const changes = edit ? changesOf(edit) : []
+            if (!changes.some((c) => c.edits.length)) return korean ? '바꿀 내용이 없습니다' : 'Nothing to change'
+            if (changes.length > 1 || changes[0].uri !== uri) {
+              results.replaceChildren()
+              editResult(edit, base, title)
+              bar.open = true
+              return korean ? '여러 파일이 바뀝니다. 미리보기를 확인하세요' : 'Several files change. Check the preview'
+            }
+            applyEdits(changes[0].edits, base)
+            const name = placeholderName(base, changes[0].edits.map((e) => e.newText))
+            if (name && /^Extract/.test(action.title)) {
+              editor.selectWord(name)
+              return title + (korean ? ' · 이름을 입력하세요' : ' · type a name')
+            }
+            return title
+          }
+        }
+      })
+  }
+  function editResult(edit: any, base: string, label: string) {
+    if (!edit) {
+      status.textContent = 'No edit'
+      return
+    }
+    const changes = changesOf(edit)
     const editVersion = version,
       editUri = uri
     const local = changes.length === 1 && changes[0].uri === uri
@@ -440,21 +524,7 @@ export function languageEditor(
             editUri !== uri
           )
             throw Error('Document changed')
-          let next = base,
-            limit = base.length
-          const edits = changes[0].edits
-            .map((e) => ({
-              a: offset(base, e.range.start),
-              b: offset(base, e.range.end),
-              s: e.newText
-            }))
-            .sort((x, y) => y.a - x.a)
-          for (const e of edits) {
-            if (e.b > limit || e.b < e.a) throw Error('Overlapping edits')
-            next = next.slice(0, e.a) + e.s + next.slice(e.b)
-            limit = e.a
-          }
-          replaceText(editor, 0, base.length, next)
+          applyEdits(changes[0].edits, base)
           out.remove()
         },
         error
@@ -483,36 +553,14 @@ export function languageEditor(
     )
   })
   function decorate() {
-    const api = (CSS as any).highlights,
-      Highlight = (window as any).Highlight
-    if (!api || !Highlight) return
-    const nodes: Text[] = []
-    const walker = document.createTreeWalker(highlight, NodeFilter.SHOW_TEXT)
-    while (walker.nextNode()) nodes.push(walker.currentNode as Text)
-    const ranges: Range[] = []
-    const endpoints = diagnostics.slice(0, 150).map((d) => ({
-      start: offset(editor.value, d.range.start),
-      end: offset(editor.value, d.range.end)
-    }))
-    for (const d of endpoints) {
-      let n = 0,
-        start = false
-      const r = document.createRange()
-      for (const node of nodes) {
-        const end = n + node.length
-        if (!start && d.start <= end) {
-          r.setStart(node, d.start - n)
-          start = true
-        }
-        if (start && d.end <= end) {
-          r.setEnd(node, d.end - n)
-          ranges.push(r)
-          break
-        }
-        n = end
-      }
-    }
-    api.set('dart-issues', new Highlight(...ranges))
+    editor.setDiagnostics(
+      diagnostics.map((d) => ({
+        from: offset(editor.value, d.range.start),
+        to: offset(editor.value, d.range.end),
+        severity: severities[d.severity] ?? 'error',
+        message: d.message
+      }))
+    )
   }
   const testName = el('input', actions)
   testName.placeholder = 'Exact test name (optional)'
@@ -524,16 +572,109 @@ export function languageEditor(
     await request('test', { ...src, name })
     status.textContent = (name || src.file) + ' · Flutter → Run → Test results'
   })
-  const gutter = document.getElementById('gutter')!
-  gutter.addEventListener('dblclick', (e) => {
-    const row = (e.target as Element).closest('#gutter > div')
-    if (uri && row)
-      void request('breakpoint', {
-        file: boundPath,
-        line: Array.from(gutter.children).indexOf(row) + 1
-      }).catch(error)
-  })
+  async function toggleBreakpoint(line: number) {
+    if (!uri) throw Error(korean ? 'Dart 파일을 먼저 연결하세요' : 'Bind Dart file first')
+    await request('breakpoint', { file: boundPath, line })
+  }
+  editor.onLineDoubleClick = (line) => {
+    if (uri) void toggleBreakpoint(line).catch(error)
+  }
 
+  type FileTest = { name: string; line: number; end: number; state: string; error: string }
+  let tests: { folder: string; file: string; saved: boolean; tests: FileTest[] } | null = null
+  let testsFor = ''
+  const testStates: Record<string, string> = {
+    running: '실행 중',
+    passed: '통과',
+    failed: '실패',
+    skipped: '건너뜀',
+    cancelled: '취소됨'
+  }
+  async function showTests(stamp: string | null) {
+    const key = version + '/' + stamp
+    if (stamp === null || testsFor === key) return
+    const v = version
+    const found = await request('fileTests')
+    if (v !== version || editor.value !== last) return
+    testsFor = found.tests.length ? key : ''
+    tests = found
+    editor.setTests(
+      (found.tests as FileTest[]).map((test) => ({
+        line: test.line,
+        state: test.state,
+        title: [
+          (korean ? '테스트 실행: ' : 'Run test: ') + test.name,
+          korean ? (testStates[test.state] ?? '') : test.state,
+          test.error.slice(0, 600)
+        ]
+          .filter(Boolean)
+          .join('\n')
+      }))
+    )
+  }
+  editor.onTestClick = (line) => {
+    const test = tests?.tests.find((row) => row.line === line)
+    if (!tests || !test) return
+    void request('fileTests')
+      .then(async (now) => {
+        await request('test', { folder: tests!.folder, file: tests!.file, name: test.name })
+        notify(
+          now.saved
+            ? (korean ? '테스트 실행: ' : 'Running ') + test.name
+            : korean
+              ? '저장하지 않은 변경은 이 테스트 실행에 반영되지 않습니다'
+              : 'This run does not include unsaved changes'
+        )
+      })
+      .catch(error)
+  }
+  /** What is wrong on the cursor's line, for asking about it: a failed test or analysis issues. */
+  function problem() {
+    const at = editor.selectionStart,
+      line = position(editor.value, at).line
+    const test = tests?.tests.find(
+      (row) => row.state === 'failed' && row.line <= line + 1 && row.end >= line + 1
+    )
+    const issues = diagnostics.filter((d) => d.range.start.line <= line && d.range.end.line >= line)
+    if (issues.length)
+      return {
+        ...editor.blockAround(offset(editor.value, issues[0].range.start)),
+        text: issues.map((d) => `L${d.range.start.line + 1} ${d.message}`).join('\n')
+      }
+    if (!test) return null
+    return {
+      from: offset(editor.value, { line: test.line - 1, character: 0 }),
+      to: offset(editor.value, { line: test.end, character: 0 }),
+      text: test.name + '\n' + test.error
+    }
+  }
+  /** Resolves when the analyzer has answered for the current text. */
+  async function analyzed() {
+    const text = editor.value
+    let calm = 0
+    for (let i = 0; i < 80 && calm < 2; i++) {
+      if (editor.value !== text) throw Error(korean ? '코드가 변경되었습니다' : 'Document changed')
+      await sync()
+      const d = await request('diagnostics')
+      calm = d.closing && d.version === version ? calm + 1 : 0
+      if (calm < 2) await new Promise((done) => setTimeout(done, 300))
+    }
+    if (calm < 2) throw Error(korean ? '분석 시간이 초과되었습니다' : 'Analysis timed out')
+  }
+  let foldsFor = 0
+  async function folds() {
+    const v = version
+    if (foldsFor === v) return
+    try {
+      const ranges = await request('query', { method: 'foldingRange', params: {}, version: v })
+      // Empty also means the analyzer is still starting, so keep asking.
+      if (v !== version || editor.value !== last || !ranges?.length) return
+      editor.setFolds(ranges)
+      foldsFor = v
+    } catch {
+      /* The text changed meanwhile; the next poll asks again. */
+    }
+  }
   let stamp = ''
   async function poll() {
     try {
@@ -542,16 +683,16 @@ export function languageEditor(
         const d = await request('diagnostics'),
           key = JSON.stringify(d)
         if (d.version !== version || editor.value !== last) return
-        for (const row of Array.from(
-          gutter.querySelectorAll('.bp-on,.bp-pending')
-        ))
-          row.classList.remove('bp-on', 'bp-pending')
-        for (const line of d.breaks ?? [])
-          gutter.children[line - 1]?.classList.add(
-            d.verified?.includes(line) ? 'bp-on' : 'bp-pending'
-          )
         if (key !== stamp) {
           stamp = key
+          editor.setBreakpoints(
+            (d.breaks ?? []).map((line: number) => ({
+              line,
+              verified: !!d.verified?.includes(line)
+            }))
+          )
+          editor.setPausedLine(d.paused ?? null)
+          if (d.closing) editor.setClosingLabels(d.closing)
           diagnostics = d.items
           issues.replaceChildren()
           for (const item of diagnostics.slice(0, 80))
@@ -563,6 +704,8 @@ export function languageEditor(
             )
           decorate()
         }
+        await folds()
+        await showTests(d.tests)
       }
     } catch (e) {
       error(e)
@@ -571,10 +714,12 @@ export function languageEditor(
     }
   }
   void poll()
+  autoBind()
+  orca.plugin.on('ide.opened', autoBind)
+  orca.plugin.on('ide.ping', () => void request('alive').catch(() => {}))
   orca.plugin.on('ide.reveal', (p: any) => {
     if (p.uri === uri) {
-      goto(p, p.end)
-      if (p.scroll != null) editor.scrollTop = p.scroll
+      goto(p, p.end, p.scroll)
     }
   })
   window.addEventListener(
@@ -582,7 +727,6 @@ export function languageEditor(
     () => {
       disposed = true
       clearTimeout(timer)
-      clearTimeout(hoverTimer)
       if (uri) void request('close').catch(() => {})
     },
     { once: true }
@@ -592,8 +736,19 @@ export function languageEditor(
       return !!uri
     },
     changed,
+    codeActions,
+    debug: (op: string): Promise<string> => request('debug', { op }),
     navigate,
+    problem,
+    analyzed,
+    errors: (): Promise<{ file: string; line: number; message: string }[]> => request('errors'),
+    verify: async (): Promise<{ saved: boolean; id: string | null; files: string[] }> => {
+      await sync()
+      return request('verify')
+    },
+    testResult: (id: string): Promise<{ state: string; passed: number; failed: number; error: string }> =>
+      request('testResult', { id }),
     query,
-    decorate
+    toggleBreakpoint
   }
 }

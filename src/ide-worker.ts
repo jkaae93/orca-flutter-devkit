@@ -1,10 +1,11 @@
 import { spawnCli } from './flutter-cli'
 import { randomUUID } from 'node:crypto'
-import { previewRename, applyRename } from './ide-workspace-edit'
+import { previewRename, applyRename, type Snapshot } from './ide-workspace-edit'
+import { previewReplace } from './replace'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readdir, mkdir, mkdtemp, rename, rm, rmdir } from 'node:fs/promises'
-import { dartFiles, testDeclarations } from './ide-discovery'
+import { dartFiles, relatedTests, testDeclarations } from './ide-discovery'
 const execute = promisify(execFile)
 import type { OrcaWorkerApi } from 'orca/worker'
 import { watch, type FSWatcher, existsSync, realpathSync, statSync, readFileSync } from 'node:fs'
@@ -13,6 +14,11 @@ import { join, resolve, relative, isAbsolute, sep, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { LanguageWorkspace } from './ide-language'
 import { initialProfile } from './ide-profile'
+import { launchConfigs } from './launch-config'
+import { scanVscode } from './vscode-import'
+import { changedFiles, WorkChecks } from './work-status'
+import { agentProgress, planProgress } from './agent-progress'
+import { currentBranch, issueKeys, issueUrl, pullRequest } from './team'
 import { AppRun, TestRun, type Profile, type Breakpoint } from './ide-session'
 
 export function inside(root: string, file: string) {
@@ -90,19 +96,28 @@ const methods = new Set([
   'hover',
   'signatureHelp',
   'rename',
-  'codeAction'
+  'codeAction',
+  'foldingRange'
 ])
+/** Commands that only edit code, as the analysis server lists them in code actions. */
+const refactorings =
+  /^(?:refactor\.perform|dart\.edit\.(?:sortMembers|organizeImports|fixAll|codeAction\.apply)|dart\.refactor\.\w+)$/
 type Space = {
   browserWatches: Map<string, FSWatcher>
   root: string
   languages: Map<string, LanguageWorkspace>
   runs: Map<string, AppRun>
   tests: Map<string, TestRun>
+  work?: WorkChecks
+  /** The last project-wide replacement that was previewed, or that would undo the last one. */
+  replacement?: { id: string; snapshots: Snapshot[] }
   selectedId: string
   reloadId: string
   breaksReady?: boolean
   breaks: Map<string, Breakpoint[]>
   external: Set<string>
+  /** Dart files this plugin opened or had bound, with when each stops counting. */
+  opening: Map<string, number>
   history: {
     uri: string
     line: number
@@ -135,6 +150,7 @@ export function registerIde(
     }
   >()
   const spaces = new Map<string, Space>()
+  const alive = new Map<string, () => void>()
   const owners = new Map<
     string,
     { w: Space; uri: string; lang: LanguageWorkspace }
@@ -208,6 +224,7 @@ export function registerIde(
     for (const watcher of w.browserWatches.values()) watcher.close()
     for (const l of w.languages.values()) l.stop()
     for (const r of w.runs.values()) r.dispose()
+    w.work?.cancel()
     for (const t of w.tests.values()) t.stop()
     for (const [key, d] of owners)
       if (d.w === w) {
@@ -235,6 +252,7 @@ export function registerIde(
         browserWatches: new Map(),
         languages: new Map(),
         external: new Set(),
+        opening: new Map(),
         runs: new Map(),
         tests: new Map(),
         breaks: new Map(),
@@ -277,6 +295,48 @@ export function registerIde(
       }
     w.breaksReady = true
   }
+  function release(id: string) {
+    const d = owners.get(id)
+    previews.delete(id)
+    if (!d) return
+    d.lang.close(d.uri, id)
+    owners.delete(id)
+    // Orca recreates the frame when its tab is shown again; that frame may bind by itself too.
+    const path = fileURLToPath(d.uri)
+    if (existsSync(path)) d.w.opening.set(path, Date.now() + 3600000)
+  }
+  /** Orca never says that a frame is gone, so ask the one holding this file, and take it back. */
+  async function releaseGone(uri: string, asking: string) {
+    const id = [...owners].find(([key, d]) => key !== asking && d.uri === uri)?.[0]
+    if (!id) return
+    const answered = await new Promise<boolean>((done) => {
+      const timer = setTimeout(() => done(false), 700)
+      alive.set(id, () => {
+        clearTimeout(timer)
+        done(true)
+      })
+      orca.panels.post('ide.ping', {}, { panel: id })
+    })
+    alive.delete(id)
+    if (!answered) release(id)
+  }
+  async function sameText(w: Space, text: string) {
+    const size = Buffer.byteLength(text)
+    const matches: string[] = []
+    for (const file of await dartFiles(w.root)) {
+      try {
+        const path = inside(w.root, file)
+        if (
+          statSync(path).size === size &&
+          (await readFile(path, 'utf8')) === text
+        )
+          matches.push(file)
+      } catch {
+        /* A file may disappear while the directory is being scanned. */
+      }
+    }
+    return matches
+  }
   async function reveal(
     w: Space,
     id: string,
@@ -290,7 +350,10 @@ export function registerIde(
     const loc = { line, character, ...restore }
     const frame = [...owners].find(([, d]) => d.w === w && d.uri === uri)?.[0]
     if (path.toLowerCase().endsWith('.dart')) {
-      if (!frame) w.locations.set(uri, loc)
+      if (!frame) {
+        w.locations.set(uri, loc)
+        w.opening.set(path, Date.now() + 30000)
+      }
       const bundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
       const cli =
         process.env.ORCA_CLI_COMMAND ||
@@ -315,10 +378,16 @@ export function registerIde(
           )
       } catch (error) {
         if (w.locations.get(uri) === loc) w.locations.delete(uri)
+        w.opening.delete(path)
         throw error
       }
       if (frame)
         orca.panels.post('ide.reveal', { uri, ...loc }, { panel: frame })
+      else if (w.opening.has(path)) {
+        // The tab may have been open already, unbound: ask it to try again.
+        w.opening.set(path, Date.now() + 10000)
+        orca.panels.post('ide.opened', {})
+      }
     } else
       await orca.host.call('editor.open', {
         workspaceId: id,
@@ -384,7 +453,7 @@ export function registerIde(
       }
     })()
   }
-  async function start(w: Space, id: string, p: Profile) {
+  async function start(w: Space, id: string, p: Profile, debug = false) {
     const storeKey = 'ide.profile.' + id
     const cwd = inside(w.root, p.folder || '.')
     inside(cwd, p.entry)
@@ -412,6 +481,10 @@ export function registerIde(
     if (existing) {
       w.selectedId = existing.id
       if (p.autoReload) w.reloadId = existing.id
+      if (debug) {
+        existing.autoDebug = true
+        attachWhenReady(w, id, existing)
+      }
       changed()
       return existing.id
     }
@@ -437,6 +510,7 @@ export function registerIde(
           ].slice(-20)
         ).catch(() => orca.log('Could not persist Flutter session status'))
       }
+      attachWhenReady(w, id, run)
       if (!disposed) changed()
     }
     const run = new AppRun(
@@ -450,13 +524,101 @@ export function registerIde(
       ),
       p,
       (uri, line, char) => reveal(w, id, fileURLToPath(uri), line, char),
-      remember
+      remember,
+      (path) => {
+        try {
+          return !!inside(w.root, path)
+        } catch {
+          return false
+        }
+      },
+      debug && p.mode === 'debug'
     )
     w.runs.set(run.id, run)
     w.selectedId = run.id
     remember()
     if (p.autoReload) w.reloadId = run.id
     return run.id
+  }
+  function packageOf(w: Space, file: string) {
+    let dir = dirname(file)
+    while (dir !== w.root && !existsSync(join(dir, 'pubspec.yaml'))) dir = dirname(dir)
+    return dir
+  }
+  async function flutterFor(w: Space, cwd: string, sdk?: string) {
+    return profileSdk(
+      w.root,
+      cwd,
+      { sdk },
+      'flutter',
+      String((await orca.settings.get()).flutterPath || 'flutter')
+    )
+  }
+  const casesIn = (w: Space, file: string) =>
+    [...w.tests.values()].flatMap((run) =>
+      [...run.cases.values()]
+        .filter((c) => c.file && resolve(run.cwd, c.file) === file)
+        .map((c) => ({ run, c }))
+    )
+  function attachWhenReady(w: Space, id: string, run: AppRun) {
+    if (!run.autoDebug || !run.vm || run.debug.state !== 'off') return
+    run.autoDebug = false
+    void loadBreakpoints(w, id)
+      .then(() => run.attach(w.breaks))
+      .catch((e) => {
+        run.error = String(e)
+        if (!disposed) changed()
+      })
+  }
+  async function startSaved(w: Space, id: string, device: string | null, debug = false) {
+    const saved = await orca.storage.get('ide.profile.' + id)
+    const profile: Profile =
+      saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? (saved as unknown as Profile)
+        : initialProfile(
+            String((await orca.settings.get()).extraRunArgs || ''),
+            device ?? ''
+          )
+    return start(w, id, { ...profile, device: device ?? profile.device }, debug)
+  }
+  /** What the debug keys do. The answer names what happened, for the caller to put into words. */
+  async function debugStep(w: Space, id: string, op: string) {
+    const run = selected(id)
+    if (op === 'start') {
+      if (!run) {
+        const device = await orca.storage.get('selectedDeviceId')
+        const started = w.runs.get(
+          await startSaved(w, id, typeof device === 'string' ? device : null, true)
+        )
+        return started?.profile.mode === 'debug' ? 'starting' : 'startingWithoutDebugger'
+      }
+      if (run.debug.state === 'paused') op = 'continue'
+      else if (run.debug.state !== 'off') return 'running'
+      else if (run.profile.mode !== 'debug') return 'notDebugMode'
+      else {
+        run.autoDebug = true
+        attachWhenReady(w, id, run)
+        return run.vm ? 'attaching' : 'starting'
+      }
+    }
+    if (!run) return 'noSession'
+    if (op === 'stop') {
+      await run.stop()
+      return 'stopped'
+    }
+    if (op === 'restart') {
+      await run.reload(true)
+      return 'restarted'
+    }
+    if (!['continue', 'pause', 'next', 'stepIn', 'stepOut'].includes(op))
+      throw Error('Unknown debugger command')
+    const { peer, state } = run.debug
+    if (!peer || state !== (op === 'pause' ? 'running' : 'paused'))
+      return op === 'pause' ? 'notRunning' : 'notPaused'
+    let threadId = run.debug.thread
+    if (op === 'pause') threadId = (await peer.request('threads', {})).threads?.[0]?.id
+    await peer.request(op, { threadId })
+    return op
   }
   orca.panels.handle('ide.request', async (raw, ctx) => {
     const q = raw as any
@@ -477,6 +639,57 @@ export function registerIde(
         throw Error('Close duplicate Navigator bindings before applying edits')
       return docs[0]
     }
+    const bind = async (file: string) => {
+      if (ctx.panel.surface !== 'editor') throw Error('Editor required')
+      const path = inside(w.root, file)
+      if (!path.endsWith('.dart') || !statSync(path).isFile())
+        throw Error('Select a Dart file')
+      const uri = pathToFileURL(path).href,
+        prior = owners.get(owner)
+      const p = await prefs()
+      const lastProfile = (await orca.storage.get(storeKey)) as Profile | null
+      const root = lastProfile ? resolve(w.root, lastProfile.folder) : w.root
+      const rel = relative(root, path)
+      const sdk = profileSdk(
+        w.root,
+        dirname(path),
+        lastProfile &&
+          rel !== '..' &&
+          !rel.startsWith('..' + sep) &&
+          !isAbsolute(rel)
+          ? lastProfile
+          : {},
+        'dart',
+        String(p.dartPath || 'dart')
+      )
+      let lang = w.languages.get(sdk)
+      if (!lang) {
+        lang = new LanguageWorkspace(w.root, sdk, changed)
+        w.languages.set(sdk, lang)
+      }
+      await releaseGone(uri, owner)
+      await lang.sync(uri, owner, q.text, q.version)
+      if (prior && (prior.uri !== uri || prior.lang !== lang))
+        prior.lang.close(prior.uri, owner)
+      owners.set(owner, { w, uri, lang })
+      const location = w.locations.get(uri)
+      w.locations.delete(uri)
+      w.opening.delete(path)
+      return { uri, location: location ?? null }
+    }
+    /** Lets the editor offer an edit of several files for saved files. */
+    const preview = (edit: any, uri: string) => {
+      previews.delete(owner)
+      try {
+        const files = previewRename(w.root, edit, buffer)
+        if (!files.length) return
+        const id = randomUUID()
+        previews.set(owner, { id, root: w.root, uri, files })
+        edit.orcaPreview = id
+      } catch (error) {
+        edit.orcaNotice = String(error)
+      }
+    }
     switch (q.action) {
       case 'applyRename': {
         const preview = previews.get(owner)
@@ -490,6 +703,31 @@ export function registerIde(
         applyRename(w.root, preview.files, buffer)
         previews.delete(owner)
         return true
+      }
+      case 'previewReplace': {
+        w.replacement = undefined
+        const { snapshots, ...found } = await previewReplace(
+          w.root,
+          q,
+          (uri, text) =>
+            [...w.languages.values()].some((lang) => {
+              const doc = lang.docs.get(uri)
+              return !!doc && doc.text !== text
+            })
+        )
+        const id = randomUUID()
+        w.replacement = { id, snapshots }
+        return { id, ...found }
+      }
+      case 'applyReplace': {
+        const planned = w.replacement
+        if (!planned || planned.id !== q.id || !Array.isArray(q.files)) throw Error('Preview again')
+        const files = planned.snapshots.filter((s) => q.files.includes(s.path))
+        if (!files.length) throw Error('Select a file')
+        applyRename(w.root, files, buffer)
+        const id = randomUUID()
+        w.replacement = { id, snapshots: files.map((s) => ({ ...s, before: s.after, after: s.before })) }
+        return { id, files: files.map((s) => s.path) }
       }
       case 'directory':
         return directoryPage(w, q.workspaceId, q.directory || '', q.offset, Math.max(100, Number(q.limit) || 100))
@@ -516,21 +754,7 @@ export function registerIde(
       case 'fileSuggestions': {
         if (ctx.panel.surface !== 'editor' || typeof q.text !== 'string')
           throw Error('Editor required')
-        const size = Buffer.byteLength(q.text)
-        const matches: string[] = []
-        for (const file of await dartFiles(w.root)) {
-          try {
-            const path = inside(w.root, file)
-            if (
-              statSync(path).size === size &&
-              (await readFile(path, 'utf8')) === q.text
-            )
-              matches.push(file)
-          } catch {
-            /* A file may disappear while the directory is being scanned. */
-          }
-        }
-        return matches
+        return sameText(w, q.text)
       }
       case 'testFiles':
         return dartFiles(inside(w.root, q.folder || '.'), true)
@@ -608,51 +832,37 @@ export function registerIde(
         await execute(bin, ['emulators', '--launch', q.id], { cwd: w.root })
         return true
       }
-      case 'bind': {
-        if (ctx.panel.surface !== 'editor') throw Error('Editor required')
-        const path = inside(w.root, q.file)
-        if (!path.endsWith('.dart') || !statSync(path).isFile())
-          throw Error('Select a Dart file')
-        const uri = pathToFileURL(path).href,
-          prior = owners.get(owner)
-        const p = await prefs()
-        const lastProfile = (await orca.storage.get(storeKey)) as Profile | null
-        const root = lastProfile ? resolve(w.root, lastProfile.folder) : w.root
-        const rel = relative(root, path)
-        const sdk = profileSdk(
-          w.root,
-          dirname(path),
-          lastProfile &&
-            rel !== '..' &&
-            !rel.startsWith('..' + sep) &&
-            !isAbsolute(rel)
-            ? lastProfile
-            : {},
-          'dart',
-          String(p.dartPath || 'dart')
-        )
-        let lang = w.languages.get(sdk)
-        if (!lang) {
-          lang = new LanguageWorkspace(w.root, sdk, changed)
-          w.languages.set(sdk, lang)
-        }
-        await lang.sync(uri, owner, q.text, q.version)
-        if (prior && (prior.uri !== uri || prior.lang !== lang))
-          prior.lang.close(prior.uri, owner)
-        owners.set(owner, { w, uri, lang })
-        const location = w.locations.get(uri)
-        w.locations.delete(uri)
-        return { uri, location: location ?? null }
+      case 'bind':
+        return bind(q.file)
+      case 'autoBind': {
+        // The frame never learns its file's path, so bind without asking only when this plugin
+        // opened or had bound the file and no other Dart file in the workspace has the same text.
+        if (ctx.panel.surface !== 'editor' || typeof q.text !== 'string')
+          throw Error('Editor required')
+        const now = Date.now()
+        for (const [path, until] of w.opening)
+          if (until < now) w.opening.delete(path)
+        // A bound page never asks: this one was reloaded under the same id and knows nothing yet.
+        release(owner)
+        const held = [...owners.values()].some((d) => d.w === w)
+        if (!w.opening.size && !held) return null
+        const matches = await sameText(w, q.text)
+        if (matches.length !== 1) return null
+        const path = inside(w.root, matches[0])
+        await releaseGone(pathToFileURL(path).href, owner)
+        if (!w.opening.delete(path)) return null
+        return { file: matches[0], ...(await bind(matches[0])) }
       }
       case 'close': {
-        previews.delete(owner)
-        const d = owners.get(owner)
-        if (d) {
-          d.lang.close(d.uri, owner)
-          owners.delete(owner)
-        }
+        const bound = owners.has(owner)
+        release(owner)
+        // The frame that replaces this one may have asked already.
+        if (bound) orca.panels.post('ide.opened', {})
         return true
       }
+      case 'alive':
+        alive.get(owner)?.()
+        return true
       case 'sync': {
         const { lang, uri } = live()
         await lang.sync(uri, owner, q.text, q.version)
@@ -682,31 +892,42 @@ export function registerIde(
             )
               w.external.add(target)
           }
-        if (q.method === 'rename' && result) {
-          previews.delete(owner)
-          try {
-            const files = previewRename(w.root, result, buffer)
-            if (files.length) {
-              const id = randomUUID()
-              previews.set(owner, { id, root: w.root, uri, files })
-              result.orcaPreview = id
-            }
-          } catch (error) {
-            result.orcaNotice = String(error)
-          }
-        }
+        if (q.method === 'rename' && result) preview(result, uri)
         return result
+      }
+      case 'command': {
+        const { lang, uri } = live()
+        if (typeof q.command !== 'string' || !refactorings.test(q.command) || !Array.isArray(q.args))
+          throw Error('Unknown refactoring')
+        const edit = await lang.command(uri, owner, q.version, q.command, q.args)
+        if (edit) preview(edit, uri)
+        return edit
       }
       case 'diagnostics': {
         const { lang, uri } = live()
         await lang.ensureConnected()
         await loadBreakpoints(w, q.workspaceId)
-        const path = fileURLToPath(uri)
+        const path = fileURLToPath(uri),
+          run = selected(q.workspaceId)
         return {
           version: lang.docs.get(uri)?.version,
           items: lang.diagnostics.get(uri) ?? [],
+          // null until the analyzer has seen this version; an empty list means there are none.
+          closing:
+            lang.closingLabels
+              .get(uri)
+              ?.map((l) => ({ ...l.range.end, label: l.label })) ?? null,
           breaks: w.breaks.get(path)?.map((bp) => bp.line) ?? [],
-          verified: selected(q.workspaceId)?.verified.get(path) ?? []
+          // Changes whenever a test of this file starts or ends.
+          tests: path.endsWith('_test.dart')
+            ? [...w.tests.values()].map((t) => t.state).join() +
+              casesIn(w, path)
+                .map((row) => row.c.state)
+                .join()
+            : null,
+          paused:
+            run?.debug.at && inside(w.root, run.debug.at.path) === path ? run.debug.at.line : null,
+          verified: run?.verified.get(path) ?? []
         }
       }
       case 'remember': {
@@ -761,13 +982,8 @@ export function registerIde(
       }
       case 'currentTest': {
         const { uri, lang } = live(),
-          file = fileURLToPath(uri)
-        let dir = dirname(file)
-        while (
-          dir !== realpathSync(w.root) &&
-          !existsSync(join(dir, 'pubspec.yaml'))
-        )
-          dir = dirname(dir)
+          file = fileURLToPath(uri),
+          dir = packageOf(w, file)
         return {
           folder: relative(w.root, dir),
           file: relative(dir, file),
@@ -803,6 +1019,187 @@ export function registerIde(
         ])
         return true
       }
+      case 'fileTests': {
+        const { uri, lang } = live(),
+          file = fileURLToPath(uri),
+          dir = packageOf(w, file)
+        const declared = testDeclarations((await lang.symbols(uri)) ?? [])
+        const cases = casesIn(w, file)
+        const last = [...w.tests.values()].findLast(
+          (run) =>
+            (run.file && resolve(run.cwd, run.file) === file) || cases.some((row) => row.run === run)
+        )
+        return {
+          folder: relative(w.root, dir),
+          file: relative(dir, file),
+          saved: (await readFile(file, 'utf8').catch(() => null)) === lang.docs.get(uri)?.text,
+          tests: declared.map((t) => {
+            const hit = cases.findLast((row) => row.c.name === t.name)
+            // A file that does not compile, or has not reached this test yet, has no case for it.
+            const pending =
+              last && last !== hit?.run && (!last.name || last.name === t.name) ? last : undefined
+            const state = pending
+              ? pending.state === 'running' || pending.state === 'failed'
+                ? pending.state
+                : (hit?.c.state ?? '')
+              : hit
+                ? hit.c.state === 'running' && hit.run.state !== 'running'
+                  ? hit.run.state
+                  : hit.c.state
+                : ''
+            const error =
+              pending?.state === 'failed'
+                ? [...pending.cases.values()].find((c) => c.error)?.error || pending.output
+                : (hit?.c.error ?? '')
+            return { ...t, state, error: error.trim().slice(0, 4000) }
+          })
+        }
+      }
+      case 'errors':
+        return [...w.languages.values()]
+          .flatMap((lang) => lang.issues())
+          .filter((i) => i.severity === 'error')
+          .slice(0, 200)
+          .map(({ file, line, message }) => ({ file, line, message }))
+      case 'verify': {
+        const { uri, lang } = live(),
+          file = fileURLToPath(uri)
+        // Tests read the disk, so they say nothing about unsaved code.
+        if ((await readFile(file, 'utf8').catch(() => null)) !== lang.docs.get(uri)?.text)
+          return { saved: false }
+        const dir = packageOf(w, file)
+        const files = await relatedTests(dir, file)
+        if (!files.length) return { saved: true, id: null, files }
+        const run = new TestRun(
+          dir,
+          await flutterFor(w, dir),
+          files.length === 1 ? join(dir, files[0]) : '',
+          '',
+          false,
+          files.map((f) => join(dir, f))
+        )
+        w.tests.set(run.id, run)
+        return { saved: true, id: run.id, files }
+      }
+      case 'testResult': {
+        const run = w.tests.get(q.id)
+        if (!run) throw Error('Test unavailable')
+        const all = [...run.cases.values()],
+          count = (state: string) => all.filter((c) => c.state === state).length
+        const failed = all.find((c) => c.state === 'failed')
+        return {
+          state: run.state,
+          passed: count('passed'),
+          failed: count('failed'),
+          error: failed
+            ? (failed.name + '\n' + failed.error.trim()).slice(0, 4000)
+            : run.state === 'failed'
+              ? run.output.trim().slice(-4000)
+              : ''
+        }
+      }
+      case 'work': {
+        const goalKey = 'ide.coverageGoal.' + q.workspaceId
+        const work = (w.work ??= new WorkChecks(w.root, {
+          dart: async () =>
+            profileSdk(w.root, w.root, {}, 'dart', String((await prefs()).dartPath || 'dart')),
+          lineLength: async () => Number((await prefs()).formatLineLength) || 80,
+          test: async (dir) => {
+            const run = new TestRun(dir, await flutterFor(w, dir), '', '', true)
+            w.tests.set(run.id, run)
+            return run
+          }
+        }))
+        switch (q.op) {
+          case 'status': {
+            const goal = await orca.storage.get(goalKey)
+            return work.status(typeof goal === 'number' ? goal : null)
+          }
+          case 'check':
+            work.check()
+            return true
+          case 'cancel':
+            work.cancel()
+            return true
+          case 'acceptGenerated':
+            await work.acceptGenerated()
+            return true
+          case 'goal': {
+            const goal = q.goal === '' ? null : Number(q.goal)
+            if (goal !== null && !(goal >= 0 && goal <= 100)) throw Error('Enter 0 to 100')
+            await orca.storage.set(goalKey, goal)
+            return true
+          }
+        }
+        throw Error('Unknown action')
+      }
+      case 'agents': {
+        const [progress, { files }] = await Promise.all([
+          // The checklists are worth showing without Orca's answer.
+          agentProgress(w.root, q.workspaceId).catch((e) => ({ agents: [], runs: [], error: String(e) })),
+          changedFiles(w.root)
+        ])
+        return { ...progress, plans: planProgress(w.root, files) }
+      }
+      case 'pullRequest':
+        return pullRequest(w.root)
+      case 'issues': {
+        const branch = await currentBranch(w.root),
+          key = 'ide.issues.' + q.workspaceId
+        if (q.add || q.remove)
+          await storeChange(key, (prior) => {
+            const all = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {}
+            const own = (Array.isArray(all[branch]) ? all[branch] : []).filter(
+              (url: string) => url !== q.remove
+            )
+            if (q.add) own.push(issueUrl(q.add))
+            return { ...all, [branch]: [...new Set(own)].slice(-20) }
+          })
+        const saved = (await orca.storage.get(key)) as Record<string, string[]> | null
+        return { branch, keys: issueKeys(branch), urls: saved?.[branch] ?? [] }
+      }
+      case 'launchConfigs':
+        return launchConfigs(w.root)
+      case 'vscode':
+      case 'vscodeImport':
+      case 'vscodeDismiss': {
+        const askedKey = 'ide.vscode.' + q.workspaceId
+        if (q.action === 'vscodeDismiss') {
+          await orca.storage.set(askedKey, true)
+          return true
+        }
+        const [saved, main, asked, settings] = await Promise.all([
+          orca.storage.get(storeKey + '.list'),
+          orca.storage.get(storeKey),
+          orca.storage.get(askedKey),
+          prefs()
+        ])
+        const scan = scanVscode(w.root, settings, (Array.isArray(saved) ? saved : []) as any)
+        if (q.action === 'vscode')
+          return {
+            ...scan,
+            hasMain: !!main,
+            offer: !asked && scan.settings.length + scan.configs.length > 0
+          }
+        // Only what the person saw may be imported.
+        if (scan.id !== q.id) return false
+        const configs = scan.configs.filter((c) => q.configs.includes(c.name))
+        const chosen = configs.find((c) => c.name === q.main)
+        if (configs.length)
+          await storeChange(storeKey + '.list', (prior) => [
+            ...(Array.isArray(prior) ? prior : []).filter(
+              (row) => !configs.some((c) => c.name === row.name)
+            ),
+            ...configs.map((c) => ({ name: c.name, value: c.profile }))
+          ])
+        if (chosen) await orca.storage.set(storeKey, JSON.parse(JSON.stringify(chosen.profile)))
+        for (const row of scan.settings)
+          if (q.settings.includes(row.key)) await orca.settings.set(row.key, row.to)
+        await orca.storage.set(askedKey, true)
+        return true
+      }
+      case 'debug':
+        return debugStep(w, q.workspaceId, String(q.op))
       case 'profile':
         return await orca.storage.get(storeKey)
       case 'state': {
@@ -836,6 +1233,7 @@ export function registerIde(
               inspect: !!r.inspector,
               inspectorUrl: r === selectedRun ? r.inspector : '',
               sourceNavigation: r.sourceNavigation,
+              sourceProblem: r.sourceProblem,
               exceptions: r.exceptions,
               debug: r.debug.state,
               epoch: r.debug.epoch,
@@ -915,16 +1313,9 @@ export function registerIde(
         const file = q.file ? inside(cwd, q.file) : ''
         if (file && !file.endsWith('_test.dart'))
           throw Error('Select a _test.dart file')
-        const p = await prefs(),
-          run = new TestRun(
+        const run = new TestRun(
             cwd,
-            profileSdk(
-              w.root,
-              cwd,
-              { sdk: q.sdk },
-              'flutter',
-              String(p.flutterPath || 'flutter')
-            ),
+            await flutterFor(w, cwd, q.sdk),
             file,
             q.name || '',
             q.coverage === true
@@ -932,14 +1323,34 @@ export function registerIde(
         w.tests.set(run.id, run)
         return run.id
       }
+      case 'breakpoint': {
+        await loadBreakpoints(w, q.workspaceId)
+        const path = inside(w.root, q.file),
+          line = Number(q.line)
+        if (!Number.isInteger(line) || line < 1) throw Error('Invalid line')
+        const lines = w.breaks.get(path) ?? []
+        const condition = String(q.condition ?? '').trim()
+        const existing = lines.find((bp) => bp.line === line)
+        const next = lines.filter((bp) => bp.line !== line)
+        if (!existing || (condition && condition !== existing.condition))
+          next.push(condition ? { line, condition } : { line })
+        w.breaks.set(path, next)
+        await orca.storage.set(
+          'ide.breaks.' + q.workspaceId,
+          Object.fromEntries(w.breaks)
+        )
+        const target = q.id ? w.runs.get(q.id) : selected(q.workspaceId)
+        const result = await target?.setBreakpoints(path, next)
+        return (
+          result?.breakpoints ??
+          next.map((bp) => ({ line: bp.line, verified: false }))
+        )
+      }
       case 'cancelTest':
         w.tests.get(q.id)?.stop()
         return true
     }
-    const run =
-      q.action === 'breakpoint' && !q.id
-        ? selected(q.workspaceId)
-        : w.runs.get(q.id)
+    const run = w.runs.get(q.id)
     if (!run) throw Error('Select a session')
     switch (q.action) {
       case 'reload':
@@ -987,31 +1398,6 @@ export function registerIde(
         await run.attach(w.breaks)
         return true
       }
-      case 'breakpoint': {
-        await loadBreakpoints(w, q.workspaceId)
-        const path = inside(w.root, q.file),
-          line = Number(q.line)
-        if (!Number.isInteger(line) || line < 1) throw Error('Invalid line')
-        const lines = w.breaks.get(path) ?? []
-        const condition = String(q.condition ?? '').trim()
-        const existing = lines.find((bp) => bp.line === line)
-        const next = lines.filter((bp) => bp.line !== line)
-        if (!existing || (condition && condition !== existing.condition))
-          next.push(condition ? { line, condition } : { line })
-        w.breaks.set(path, next)
-        await orca.storage.set(
-          'ide.breaks.' + q.workspaceId,
-          Object.fromEntries(w.breaks)
-        )
-        const result = await run.debug.peer?.request('setBreakpoints', {
-          source: { path },
-          breakpoints: next
-        })
-        return (
-          result?.breakpoints ??
-          next.map((bp) => ({ line: bp.line, verified: false }))
-        )
-      }
       case 'dap': {
         const debug = run.debug
         if (
@@ -1056,16 +1442,10 @@ export function registerIde(
     afterSave,
     selected,
     async startDefault(id: string, root: string, device: string | null) {
-      const w = await space(id, root),
-        saved = await orca.storage.get('ide.profile.' + id)
-      const profile: Profile =
-        saved && typeof saved === 'object' && !Array.isArray(saved)
-          ? (saved as unknown as Profile)
-          : initialProfile(
-              String((await orca.settings.get()).extraRunArgs || ''),
-              device ?? ''
-            )
-      return start(w, id, { ...profile, device: device ?? profile.device })
+      return startSaved(await space(id, root), id, device)
+    },
+    async debug(id: string, root: string, op: string) {
+      return debugStep(await space(id, root), id, op)
     },
     async reveal(
       id: string,

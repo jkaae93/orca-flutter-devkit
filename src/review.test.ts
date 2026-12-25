@@ -1,6 +1,6 @@
 import { test, assert, mockHost, mountWorker } from 'orca/testing'
 import { Logcat } from './logcat'
-import { registerReviews } from './review'
+import { clipboardCommand, registerReviews } from './review'
 
 test('keeps an ordered bounded device log with an explicit eviction gap', () => {
   const stream = new Logcat('test')
@@ -43,6 +43,34 @@ test('shares edited evidence only with frames of the same local workspace', asyn
     await worker.request('review.attachment', { workspaceId: 'b', root }),
     ''
   )
+})
+
+test('copies text through stdin, never as an argument', async () => {
+  const root = process.cwd()
+  const calls: any[] = []
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [{ id: 'a', path: root, hostId: 'local', kind: 'folder' as const, name: 'a', branch: null }],
+        truncated: false
+      }
+    }
+  })
+  let code = 0
+  const worker = await mountWorker(
+    {
+      default: (orca: any) =>
+        registerReviews(orca, (async (bin: string, args: string[], options: any) => {
+          calls.push({ command: [bin, ...args], stdin: options.stdin })
+          return { code, stdout: '', stderr: '' }
+        }) as any)
+    },
+    { host }
+  )
+  await worker.request('review.copy', { workspaceId: 'a', root, text: '오류 😀' })
+  assert.deepEqual(calls, [{ command: clipboardCommand(process.platform), stdin: '오류 😀' }])
+  code = 1
+  await assert.rejects(worker.request('review.copy', { workspaceId: 'a', root, text: 'x' }), /CLIPBOARD_UNAVAILABLE/)
 })
 
 import { locateSelection } from './review-anchor'

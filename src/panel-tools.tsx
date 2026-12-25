@@ -18,7 +18,8 @@ import {
 } from 'orca'
 import { initialProfile } from './ide-profile'
 import type { Profile } from './ide-session'
-import type { Review } from './review-types'
+import type { LaunchConfig } from './launch-config'
+import { redact } from './redact'
 import type { FlutterState } from './protocol'
 
 type Mode = 'run' | 'session' | 'tests' | 'logcat'
@@ -37,6 +38,8 @@ type Run = {
   thread: number
   exceptions?: string
   inspectorUrl?: string
+  sourceNavigation?: boolean
+  sourceProblem?: string
 }
 type TestCase = {
   caseId: number
@@ -64,12 +67,17 @@ type Test = {
   cases: TestCase[]
   output: string
 }
+/** Orca does not draw a Select that has an empty option value. */
+const everything = 'all'
 const mode = atom<Mode>('flutter.tools.mode', 'run')
 export const toolMode = () => read(mode)
+let onScreen: () => Mode | null = () => null
 const blank = () => ({
   profile: initialProfile('', ''),
   args: '[]',
   profiles: [] as { name: string; value: Profile }[],
+  launch: [] as LaunchConfig[],
+  launchName: '',
   name: '',
   loaded: false,
   runs: [] as Run[],
@@ -120,13 +128,9 @@ const blank = () => ({
   offset: 0,
   selected: [] as RowData[],
   evidence: '',
-  question: '',
-  target: 'codex-readonly',
-  chats: [] as { id: string; title: string }[],
-  reviews: [] as Pick<Review, 'id' | 'question' | 'resolved'>[],
-  review: null as Review | null,
-  parent: '',
-  resolved: false,
+  /** What the Copy button last put on the clipboard. */
+  copied: '',
+  copyError: '',
   notice: '',
   busy: false
 })
@@ -165,9 +169,18 @@ function call<T = any>(name: string, params: object = {}): Promise<T> {
       return result as T
     })
 }
-const ide = (action: string, params: object = {}) =>
+export const scopeKey = () => (scope ? scope.workspaceId + '\n' + scope.root : '')
+export const ide = (action: string, params: object = {}) =>
   call('ide.request', { action, ...params })
-const review = (action: string, params: object = {}) =>
+/** Shows configurations that were saved outside this form. */
+export async function reloadProfiles(chosen: boolean) {
+  if (!read(model).loaded) return
+  const [p, profiles] = await Promise.all([ide('profile'), ide('profiles')])
+  patch({ profiles, ...(chosen && p ? { profile: p, args: JSON.stringify(p.args), name: '' } : {}) })
+}
+/** Drives the managed session from the Run card, with the same commands as the editor's keys. */
+export const debug = (op: string) => ide('debug', { op })
+export const review = (action: string, params: object = {}) =>
   call('review.' + action, params)
 export function toolsWorkspace(s: FlutterState) {
   const { workspaceId, workspacePath: root } = s.project
@@ -200,9 +213,9 @@ function logs(batch: any) {
   })
 }
 async function refresh() {
-  if (!scope || read(mode) === 'run' || polling) return
+  const view = onScreen()
+  if (!scope || !view || view === 'run' || polling) return
   const g = generation,
-    view = read(mode),
     m = read(model)
   polling = true
   try {
@@ -215,12 +228,6 @@ async function refresh() {
             streamId: m.stream
           })
         )
-      const list = await review('list')
-      patch({ reviews: list })
-      if (m.review?.state === 'waiting') {
-        const r = await review('get', { id: m.review.id })
-        if (r && read(model).review?.id === r.id) patch({ review: r })
-      }
     } else {
       const v = await ide('state', {
         runId: m.runId,
@@ -288,11 +295,12 @@ async function refresh() {
     polling = false
   }
 }
-export function setupTools(ctx: PanelContext, active: () => boolean) {
+export function setupTools(ctx: PanelContext, view: () => Mode | null) {
+  onScreen = view
   let timer: ReturnType<typeof setTimeout>
   const tick = async () => {
     if (ctx.signal.aborted) return
-    if (active() && read(ctx.visible)) {
+    if (view() && read(ctx.visible)) {
       const scan = bootScan
       if (scan && (scan.workspace !== generation || Date.now() > scan.until))
         bootScan = null
@@ -328,6 +336,27 @@ async function act(fn: () => unknown) {
   } finally {
     if (g === generation) patch({ busy: false })
   }
+}
+/** Why the Inspector may not open the source of a widget, or nothing when it can. */
+function sourceNote(r: Run, ko: boolean) {
+  if (r.profile.mode !== 'debug')
+    return ko
+      ? '위젯의 소스 위치는 debug 모드로 실행한 앱에서만 제공됩니다'
+      : 'Widgets only know their source in debug mode'
+  if (r.profile.args.includes('--no-track-widget-creation'))
+    return ko
+      ? '--no-track-widget-creation 때문에 위젯의 소스 위치를 알 수 없습니다'
+      : '--no-track-widget-creation hides the source of widgets'
+  if (r.sourceProblem?.includes('outside this workspace'))
+    return ko
+      ? 'SDK나 외부 패키지의 위젯이어서 이 워크스페이스에서 열 수 없습니다'
+      : 'That widget belongs to the SDK or a package outside this workspace'
+  if (r.sourceProblem) return (ko ? '소스를 열지 못했습니다: ' : 'Could not open the source: ') + r.sourceProblem
+  if (!r.sourceNavigation)
+    return ko
+      ? 'Inspector의 소스 이동이 연결되지 않았습니다. 이 Flutter 버전이 Dart Tooling Daemon을 지원하는지 확인하세요'
+      : 'Source navigation is not connected; check that this Flutter version has the Dart Tooling Daemon'
+  return ''
 }
 export function toolPicker(ko: boolean, device: string | null, extra: string) {
   const modes: Option[] = [
@@ -368,7 +397,7 @@ export function toolPicker(ko: boolean, device: string | null, extra: string) {
     />
   )
 }
-export function toolsContent(ko: boolean) {
+export function toolsContent(ko: boolean, view: Mode) {
   const m = read(model),
     t = (en: string, kr: string) => (ko ? kr : en)
   const btn = (name: string, fn: () => unknown, disabled = false) => (
@@ -426,19 +455,41 @@ export function toolsContent(ko: boolean) {
       )
     })
   }
+  const code = (s: string) => (s ? <Code block>{s}</Code> : null)
+  const copy = async () => {
+    const text = m.evidence
+    patch({ copied: '', copyError: '' })
+    try {
+      await review('copy', { text })
+      patch({ copied: text })
+    } catch (e) {
+      patch({ copyError: t('Could not copy: ', '복사하지 못했습니다: ') + String(e) })
+    }
+  }
   const attachment = (
     <Stack gap="xs">
       <Textarea
-        label={t('Question attachment', '질문 첨부')}
+        label={t('Attachment', '첨부 내용')}
         value={m.evidence}
         onChange={(evidence) => patch({ evidence })}
       />
-      {btn(t('Share with editor', '에디터와 공유'), share, !m.evidence)}
+      <Row gap="xs" wrap>
+        <Button
+          size="sm"
+          variant="outline"
+          icon="copy"
+          disabled={!m.evidence.trim() || m.busy}
+          onPress={() => void act(copy)}
+        >
+          {m.evidence && m.copied === m.evidence ? t('Copied', '복사됨') : t('Copy', '복사')}
+        </Button>
+        {btn(t('Share with editor', '에디터와 공유'), share, !m.evidence)}
+      </Row>
+      {m.copyError ? <Text>{m.copyError}</Text> : null}
     </Stack>
   )
-  const code = (s: string) => (s ? <Code block>{s}</Code> : null)
   let body
-  if (read(mode) === 'session') {
+  if (view === 'session') {
     body = (
       <Stack gap="sm">
         <Card title={t('Project and devices', '프로젝트 및 기기')}>
@@ -516,6 +567,50 @@ export function toolsContent(ko: boolean) {
                   })
               }
             )}
+            {btn(t('Read VS Code launch.json', 'VS Code launch.json 읽기'), async () => {
+              const launch: LaunchConfig[] = await ide('launchConfigs')
+              patch({
+                launch,
+                launchName: '',
+                notice: launch.length
+                  ? ''
+                  : t(
+                      'No Dart launch configuration in .vscode/launch.json',
+                      '.vscode/launch.json에 Dart 실행 구성이 없습니다'
+                    )
+              })
+            })}
+            {m.launch.length
+              ? choose(
+                  t('VS Code configurations', 'VS Code 구성'),
+                  m.launchName,
+                  m.launch.map((c) => ({
+                    value: c.name,
+                    label: c.error ? c.name + ' · ' + c.error : c.name
+                  })),
+                  (launchName) => {
+                    const c = m.launch.find((row) => row.name === launchName)
+                    if (!c?.profile) {
+                      patch({ notice: (c?.name ?? '') + ' · ' + (c?.error ?? '') })
+                      return
+                    }
+                    // launch.json rarely names a device; keep the one that is chosen here.
+                    const value = {
+                      ...c.profile,
+                      device: c.profile.device || m.profile.device
+                    }
+                    patch({
+                      launchName,
+                      name: launchName,
+                      profile: value,
+                      args: JSON.stringify(value.args),
+                      notice: c.ignored.length
+                        ? t('Not applied: ', '적용하지 않은 설정: ') + c.ignored.join(', ')
+                        : ''
+                    })
+                  }
+                )
+              : null}
             {input(t('Configuration name', '구성 이름'), m.name, (name) =>
               patch({ name })
             )}
@@ -620,6 +715,7 @@ export function toolsContent(ko: boolean) {
                 !r?.inspectorUrl
               )}
             </Row>
+            {r?.inspectorUrl && sourceNote(r, ko) ? <Text>{sourceNote(r, ko)}</Text> : null}
             {choose(
               t('DevTools screen', 'DevTools 화면'),
               m.devPage,
@@ -637,7 +733,7 @@ export function toolsContent(ko: boolean) {
             {code(r?.logs.join('\n') ?? '')}
             {btn(
               t('Attach output', '출력 첨부'),
-              () => patch({ evidence: r!.logs.join('\n') }),
+              () => patch({ evidence: redact(r!.logs.join('\n')) }),
               !r?.logs.length
             )}
             {btn(
@@ -678,8 +774,7 @@ export function toolsContent(ko: boolean) {
                       .map((v: any) => (v.verified ? '● ' : '○ ') + v.line)
                       .join(' ')
                   })
-                },
-                !r
+                }
               )}
               {['pause', 'continue', 'next', 'stepIn', 'stepOut'].map(
                 (method) =>
@@ -793,7 +888,7 @@ export function toolsContent(ko: boolean) {
         {attachment}
       </Stack>
     )
-  } else if (read(mode) === 'tests') {
+  } else if (view === 'tests') {
     body = (
       <Stack gap="sm">
         {input(
@@ -982,7 +1077,7 @@ export function toolsContent(ko: boolean) {
                 : null}
               {btn(t('Attach failure', '실패 내용 첨부'), () =>
                 patch({
-                  evidence: m.testDetail!.name + '\n' + m.testDetail!.error
+                  evidence: redact(m.testDetail!.name + '\n' + m.testDetail!.error)
                 })
               )}
             </Row>
@@ -1031,12 +1126,12 @@ export function toolsContent(ko: boolean) {
         )}
         {choose(
           t('Android application', 'Android 앱'),
-          m.uid,
+          m.uid || everything,
           [
-            { value: '', label: t('Entire device', '기기 전체') },
+            { value: everything, label: t('Entire device', '기기 전체') },
             ...m.apps.map((a) => ({ value: a.uid, label: a.name }))
           ],
-          (uid) => patch({ uid })
+          (uid) => patch({ uid: uid === everything ? '' : uid })
         )}
         <Row wrap>
           {btn(
@@ -1078,12 +1173,12 @@ export function toolsContent(ko: boolean) {
         )}
         {choose(
           t('Priority', '로그 레벨'),
-          m.level,
+          m.level || everything,
           [
-            { value: '', label: t('All', '전체') },
+            { value: everything, label: t('All', '전체') },
             ...'VDIWEF'.split('').map(option)
           ],
-          (level) => patch({ level, offset: 0 })
+          (level) => patch({ level: level === everything ? '' : level, offset: 0 })
         )}
         {shown.map((r) => (
           <Checkbox
@@ -1129,111 +1224,6 @@ export function toolsContent(ko: boolean) {
           })}
         </Row>
         {attachment}
-        {btn(t('Import shared logs', '공유 로그 가져오기'), async () =>
-          patch({ evidence: await review('attachment') })
-        )}
-        {choose(
-          t('Agent', '에이전트'),
-          m.target,
-          [
-            {
-              value: 'codex-readonly',
-              label: t('Read-only Codex', '읽기 전용 Codex')
-            },
-            ...m.chats.map((c) => ({ value: c.id, label: c.title }))
-          ],
-          (target) => patch({ target })
-        )}
-        {btn(t('Refresh chats', '채팅 조회'), async () =>
-          patch({ chats: await review('chats') })
-        )}
-        <Textarea
-          label={t('Question', '질문')}
-          value={m.question}
-          onChange={(question) => patch({ question })}
-        />
-        {btn(
-          t('Ask agent', '에이전트에 질문'),
-          async () => {
-            const item: Review = {
-              id:
-                'log-' +
-                Date.now().toString(36) +
-                '-' +
-                Math.random().toString(36).slice(2),
-              question: m.question,
-              code: null,
-              logs: m.evidence,
-              target: m.target,
-              answer: '',
-              state: 'waiting',
-              resolved: false,
-              ...(m.parent ? { parentId: m.parent } : {})
-            }
-            await review('ask', { item, suggest: false })
-            patch({ review: item, parent: '' })
-          },
-          !m.question.trim() ||
-            !m.evidence.trim() ||
-            m.review?.state === 'waiting'
-        )}
-        <Checkbox
-          label={t('Show resolved', '해결된 댓글 보기')}
-          checked={m.resolved}
-          onChange={(resolved) => patch({ resolved })}
-        />
-        {choose(
-          t('Comments', '댓글'),
-          m.review?.id ?? '',
-          m.reviews
-            .filter((r) => !r.resolved || m.resolved)
-            .map((r) => ({ value: r.id, label: r.question })),
-          (id) => {
-            void act(async () => {
-              const r = await review('get', { id })
-              patch({ review: r, evidence: r?.logs ?? '' })
-            })
-          }
-        )}
-        {m.review ? (
-          <Stack gap="xs">
-            {code(m.review.answer || m.review.state)}
-            <Row wrap>
-              {btn(t('Follow up', '후속 질문'), () =>
-                patch({
-                  parent: m.review!.id,
-                  question: '',
-                  target: m.review!.target,
-                  evidence: m.review!.logs
-                })
-              )}
-              {btn(
-                t('Pin', '고정'),
-                async () => {
-                  await review('save', { action: 'pin', item: m.review })
-                  patch({ review: await review('get', { id: m.review!.id }) })
-                },
-                m.review.state === 'waiting'
-              )}
-              {btn(
-                m.review.resolved
-                  ? t('Reopen', '재열기')
-                  : t('Resolve', '해결'),
-                async () => {
-                  await review('save', {
-                    action: 'pin',
-                    item: { ...m.review, resolved: !m.review!.resolved }
-                  })
-                  patch({ review: await review('get', { id: m.review!.id }) })
-                }
-              )}
-              {btn(t('Delete', '삭제'), async () => {
-                await review('save', { action: 'delete', item: m.review })
-                patch({ review: null, parent: '' })
-              })}
-            </Row>
-          </Stack>
-        ) : null}
       </Stack>
     )
   }

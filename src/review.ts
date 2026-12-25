@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { ReviewStore } from './review-store'
 import { Logcat } from './logcat'
 import { spawnCli } from './flutter-cli'
+import { inlineInstruction, inlineRequest, inlineSchema, inlineText } from './inline'
 
 import type { Scope, Review } from './review-types'
 const streams = new Map<string, Logcat>()
@@ -32,6 +33,22 @@ function adbBinary() {
       )
       .find(existsSync) ?? 'adb'
   )
+}
+/** Puts stdin, as UTF-8, on the system clipboard. */
+export function clipboardCommand(platform: string) {
+  if (platform === 'darwin') return ['/usr/bin/env', 'LC_CTYPE=UTF-8', '/usr/bin/pbcopy']
+  if (platform === 'win32')
+    return [
+      'powershell.exe',
+      '-NoProfile',
+      '-Command',
+      '[Console]::InputEncoding = New-Object Text.UTF8Encoding $false; Set-Clipboard -Value ([Console]::In.ReadToEnd())'
+    ]
+  return [
+    'sh',
+    '-c',
+    'if [ -n "$WAYLAND_DISPLAY" ]; then wl-copy; else xclip -selection clipboard; fi >/dev/null 2>&1'
+  ]
 }
 export function registerReviews(
   orca: OrcaWorkerApi,
@@ -111,6 +128,17 @@ export function registerReviews(
       sharedLogs.set(key, req.text)
     }
     return sharedLogs.get(key) ?? ''
+  })
+  // Panels have no clipboard of their own. The text goes through stdin, so it is not in the process list.
+  orca.panels.handle('review.copy', async (raw) => {
+    const req = raw as Scope & { text: string }
+    await verify(req)
+    if (typeof req.text !== 'string' || Buffer.byteLength(req.text) > 1048576)
+      throw new Error('LIMIT_EXCEEDED')
+    const [bin, ...args] = clipboardCommand(process.platform)
+    const res = await execute(bin, args, { cwd: req.root, stdin: req.text, timeoutMs: 10000 })
+    if (res.code !== 0) throw new Error('CLIPBOARD_UNAVAILABLE')
+    return true
   })
   orca.panels.handle('review.devices', async (raw) => {
     const scope = raw as Scope
@@ -254,6 +282,51 @@ export function registerReviews(
     if (updated) items.get(key)?.set(req.item.id, updated)
     else items.get(key)?.delete(req.item.id)
     return true
+  })
+  /** Asks a new read-only Codex session that sees only `input`, in an empty folder. */
+  async function codex(input: string, schema?: object, quick = false) {
+    const dir = await mkdtemp(join(tmpdir(), 'orca-flutter-'))
+    try {
+      const out = join(dir, 'reply')
+      const schemaFile = join(dir, 'schema.json')
+      if (schema) await writeFile(schemaFile, JSON.stringify(schema))
+      const res = await execute(
+        'codex',
+        [
+          'exec',
+          '--ephemeral',
+          '--ignore-user-config',
+          '--ignore-rules',
+          ...(quick ? ['-c', 'model_reasoning_effort="low"'] : []),
+          ...(schema ? ['--output-schema', schemaFile] : []),
+          '--sandbox',
+          'read-only',
+          '--skip-git-repo-check',
+          '--output-last-message',
+          out,
+          '-'
+        ],
+        { cwd: dir, stdin: input, timeoutMs: quick ? 45000 : 180000 }
+      )
+      if (res.code !== 0) throw new Error('CODEX_FAILED')
+      const result = (await readFile(out, 'utf8')).trim()
+      if (Buffer.byteLength(result) > 65536) throw Error('ANSWER_TOO_LARGE')
+      return result
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+  orca.panels.handle('review.inline', async (raw) => {
+    const req = raw as Scope & { before: string; after: string }
+    await verify(req)
+    if ((await orca.settings.get()).inlineSuggestions !== true) return { off: true, text: '' }
+    if (typeof req.before !== 'string' || typeof req.after !== 'string') throw Error('INVALID_REQUEST')
+    const answer = await codex(
+      inlineInstruction + inlineRequest(req.before, req.after),
+      inlineSchema,
+      true
+    )
+    return { off: false, text: inlineText(answer, req.before, req.after) }
   })
   orca.panels.handle('review.ask', async (raw) => {
     const req = raw as unknown as Scope & { item: Review; suggest: boolean }
@@ -415,17 +488,15 @@ export function registerReviews(
         item.state = 'chat'
         return
       }
-      const dir = await mkdtemp(join(tmpdir(), 'orca-flutter-'))
-      try {
-        const out = join(dir, 'reply')
-        const instruction = req.suggest
-          ? 'Return JSON with string fields answer and replacement. replacement is the complete replacement for exactly the selected code.'
-          : 'Answer the question using the supplied evidence.'
-        const schema = join(dir, 'schema.json')
-        if (req.suggest)
-          await writeFile(
-            schema,
-            JSON.stringify({
+      const instruction = req.suggest
+        ? 'Return JSON with string fields answer and replacement. replacement is the complete replacement for exactly the selected code.'
+        : 'Answer the question using the supplied evidence.'
+      const result = await codex(
+        instruction +
+          ' Cite supplied code as [CODE] and supplied log lines by their 1-based line number as [L1], [L2], etc.\n' +
+          body,
+        req.suggest
+          ? {
               type: 'object',
               properties: {
                 answer: { type: 'string' },
@@ -433,51 +504,22 @@ export function registerReviews(
               },
               required: ['answer', 'replacement'],
               additionalProperties: false
-            })
-          )
-        const res = await execute(
-          'codex',
-          [
-            'exec',
-            '--ephemeral',
-            '--ignore-user-config',
-            '--ignore-rules',
-            ...(req.suggest ? ['--output-schema', schema] : []),
-            '--sandbox',
-            'read-only',
-            '--skip-git-repo-check',
-            '--output-last-message',
-            out,
-            '-'
-          ],
-          {
-            cwd: dir,
-            stdin:
-              instruction +
-              ' Cite supplied code as [CODE] and supplied log lines by their 1-based line number as [L1], [L2], etc.\n' +
-              body,
-            timeoutMs: 180000
-          }
+            }
+          : undefined
+      )
+      if (req.suggest) {
+        const patch = JSON.parse(
+          result.replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g, '')
         )
-        if (res.code !== 0) throw new Error('CODEX_FAILED')
-        const result = (await readFile(out, 'utf8')).trim()
-        if (Buffer.byteLength(result) > 65536) throw Error('ANSWER_TOO_LARGE')
-        if (req.suggest) {
-          const patch = JSON.parse(
-            result.replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g, '')
-          )
-          if (
-            typeof patch.answer !== 'string' ||
-            typeof patch.replacement !== 'string'
-          )
-            throw new Error('INVALID_SUGGESTION')
-          item.answer = patch.answer
-          item.replacement = patch.replacement
-        } else item.answer = result
-        item.state = 'answered'
-      } finally {
-        await rm(dir, { recursive: true, force: true })
-      }
+        if (
+          typeof patch.answer !== 'string' ||
+          typeof patch.replacement !== 'string'
+        )
+          throw new Error('INVALID_SUGGESTION')
+        item.answer = patch.answer
+        item.replacement = patch.replacement
+      } else item.answer = result
+      item.state = 'answered'
     }
     void answer()
       .catch((error) => {

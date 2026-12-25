@@ -44,15 +44,3 @@ export function offset(s: string, p: Pos) {
     Math.max(0, Math.min(p.character, lines[p.line].length))
   )
 }
-export function replaceText(
-  editor: HTMLTextAreaElement,
-  start: number,
-  end: number,
-  text: string
-) {
-  if (editor.readOnly) throw Error('Read-only document')
-  editor.focus()
-  editor.setSelectionRange(start, end)
-  if (!document.execCommand('insertText', false, text))
-    throw Error('Edit refused')
-}

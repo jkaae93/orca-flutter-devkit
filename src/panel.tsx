@@ -1,5 +1,8 @@
 import { browserIconPath } from './browser-icons'
-import { setupTools, toolMode, toolPicker, toolsContent, toolsWorkspace } from './panel-tools'
+import { debug, setupTools, toolMode, toolPicker, toolsContent, toolsWorkspace } from './panel-tools'
+import { lookForVscode, setupVscode, vscodeContent } from './panel-vscode'
+import { progressContent, refreshAgents, setupAgents } from './panel-agents'
+import { refreshWork, setupWork, workContent } from './panel-work'
 import {
   atom,
   Badge,
@@ -177,6 +180,7 @@ function acceptState(next: FlutterState) {
     previous.workspacePath !== next.project.workspacePath
   toolsWorkspace(next)
   set(stateAtom, next)
+  void lookForVscode()
   if (changed) {
     browserGeneration++
     dirtyFolders.clear()
@@ -255,7 +259,13 @@ async function loadState(signal?: AbortSignal): Promise<void> {
 }
 
 export function setup(ctx: PanelContext): void {
-  setupTools(ctx, () => read(activeTabAtom) === 'run')
+  setupTools(ctx, () => {
+    const tab = read(activeTabAtom)
+    return tab === 'run' ? toolMode() : null
+  })
+  setupVscode()
+  setupAgents(ctx, () => read(activeTabAtom) === 'agents')
+  setupWork(ctx, () => read(activeTabAtom) === 'work')
   ctx.subscriptions.push(
     plugin.on('flutter.directoryChanged', ({ workspaceId, directory, child }) => {
       if (workspaceId !== read(stateAtom).project.workspaceId) return
@@ -479,6 +489,23 @@ export default function FlutterPanel() {
   } = state
 
   const canReload = project.canReload ?? project.running
+  const ko = locale === 'ko'
+  const paused = project.debugState === 'paused'
+  const managed = project.debugState !== undefined
+  const debugButton = (op: string, label: string, key: string, tone?: 'accent') => (
+    <Button
+      size="sm"
+      variant={tone ? 'solid' : 'outline'}
+      tone={tone}
+      disabled={busy !== null}
+      tooltip={`${label} (${key})`}
+      onPress={() => {
+        void runAction(op, () => debug(op))
+      }}
+    >
+      {label}
+    </Button>
+  )
   const sessionLabel =
     project.sessionState && project.sessionState !== 'running'
       ? locale === 'ko'
@@ -492,6 +519,8 @@ export default function FlutterPanel() {
       : t.statusRunning
   const coreNav: NavItem[] = [
     { id: 'run', label: t.navRun, tooltip: t.navRunTip, icon: 'play' },
+    { id: 'work', label: ko ? '작업 현황' : 'Work', tooltip: ko ? '작업 현황과 필수 확인 항목' : 'Work status and required checks', icon: 'check' },
+    { id: 'agents', label: ko ? '에이전트' : 'Agents', tooltip: ko ? '에이전트 진행 상황' : 'Agent progress', icon: 'agent' },
     { id:'files',label:locale==='ko'?'파일':'Files',tooltip:locale==='ko'?'파일 브라우저':'File browser',icon:'folder'},
     { id: 'symbols', label: t.navClasses, tooltip: `${t.navClasses} (${symbolCount})`, icon: 'blocks' },
     { id: 'analyze', label: t.navAnalyze, tooltip: `${t.navAnalyze} (${issues.length})`, icon: 'bug' },
@@ -613,6 +642,8 @@ export default function FlutterPanel() {
   function navigate(id: string) {
     set(activeTabAtom, id)
     if (id === 'files') { void browse(); flushChanges() }
+    if (id === 'work') void refreshWork()
+    if (id === 'agents') void refreshAgents()
   }
   const renderNavButton = (nav: NavItem) =>
     navDisplayMode === 'icon-only' ? (
@@ -668,8 +699,38 @@ export default function FlutterPanel() {
           </Text>
         </Stack>
 
+        {!project.running && project.isFlutterProject ? (
+          <Row gap="xs" align="center">
+            <IconButton
+              icon="bug"
+              label={ko ? '디버그 시작' : 'Start debugging'}
+              tooltip={(ko ? '디버그 시작' : 'Start debugging') + ' (F5)'}
+              variant="outline"
+              tone="accent"
+              size="sm"
+              disabled={busy !== null}
+              onPress={() => {
+                void runAction('debugStart', () => debug('start'))
+              }}
+            />
+          </Row>
+        ) : null}
         {project.running ? (
           <Row gap="xs" align="center">
+            {paused || project.debugState === 'running' ? (
+              <IconButton
+                icon={paused ? 'play' : 'pause'}
+                label={paused ? (ko ? '계속 실행' : 'Continue') : ko ? '일시 정지' : 'Pause'}
+                tooltip={paused ? (ko ? '계속 실행 (F5)' : 'Continue (F5)') : ko ? '일시 정지 (F6)' : 'Pause (F6)'}
+                variant={paused ? 'solid' : 'outline'}
+                tone={paused ? 'accent' : undefined}
+                size="sm"
+                disabled={busy !== null}
+                onPress={() => {
+                  void runAction('debugToggle', () => debug(paused ? 'continue' : 'pause'))
+                }}
+              />
+            ) : null}
             <IconButton
               icon="zap"
               label={t.btnHotReload}
@@ -695,6 +756,18 @@ export default function FlutterPanel() {
                 void runAction('hotRestart', () =>
                   plugin.request('flutter.hotRestart')
                 )
+              }}
+            />
+            <IconButton
+              icon="stop"
+              label={ko ? '앱 중지' : 'Stop app'}
+              tooltip={ko ? '앱 중지' : 'Stop app'}
+              variant="outline"
+              tone="danger"
+              size="sm"
+              disabled={busy !== null}
+              onPress={() => {
+                void runAction('stop', () => plugin.request('flutter.stop'))
               }}
             />
           </Row>
@@ -755,6 +828,9 @@ export default function FlutterPanel() {
                 <Stack gap="none">{fileRows('')}</Stack>
               </Stack>
             ) : null}
+            {currentTab === 'work' ? workContent(ko) : null}
+            {currentTab === 'agents' ? progressContent(ko) : null}
+            {currentTab === 'run' ? vscodeContent(ko, 'run', () => void loadPluginSettings()) : null}
             {currentTab === 'run'
               ? toolPicker(
                   locale === 'ko',
@@ -763,7 +839,7 @@ export default function FlutterPanel() {
                 )
               : null}
             {currentTab === 'run' && toolMode() !== 'run'
-              ? toolsContent(locale === 'ko')
+              ? toolsContent(ko, toolMode())
               : null}
             {currentTab === 'run' && toolMode() === 'run' ? (
               <Stack gap="sm">
@@ -798,7 +874,24 @@ export default function FlutterPanel() {
                       />
                     </Row>
 
+                    {managed && paused ? (
+                      <Row gap="xs" wrap>
+                        {debugButton('continue', ko ? '계속' : 'Continue', 'F5', 'accent')}
+                        {debugButton('next', ko ? '다음 줄' : 'Step over', 'F10')}
+                        {debugButton('stepIn', ko ? '안으로' : 'Step into', 'F11')}
+                        {debugButton('stepOut', ko ? '밖으로' : 'Step out', 'Shift+F11')}
+                      </Row>
+                    ) : null}
                     <Row gap="xs" wrap>
+                      {!project.running
+                        ? debugButton('start', ko ? '디버그' : 'Debug', 'F5', 'accent')
+                        : null}
+                      {project.debugState === 'off' && canReload
+                        ? debugButton('start', ko ? '디버거 연결' : 'Attach debugger', 'F5')
+                        : null}
+                      {project.debugState === 'running'
+                        ? debugButton('pause', ko ? '일시 정지' : 'Pause', 'F6')
+                        : null}
                       {!project.running ? (
                         <Button
                           icon="play"
@@ -817,8 +910,7 @@ export default function FlutterPanel() {
                       {!project.running ? (
                         <Button
                           icon="play"
-                          variant="solid"
-                          tone="accent"
+                          variant="outline"
                           size="sm"
                           disabled={busy !== null}
                           onPress={() => {
@@ -1709,6 +1801,7 @@ export default function FlutterPanel() {
               </Stack>
             ) : null}
 
+            {currentTab === 'settings' ? vscodeContent(ko, 'settings', () => void loadPluginSettings()) : null}
             {currentTab === 'settings' ? (
               <Card title={t.settingsTitle} description={t.settingsDesc}>
                 <Stack gap="sm">

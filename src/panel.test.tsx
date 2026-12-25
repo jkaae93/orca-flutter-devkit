@@ -1,4 +1,5 @@
 import { browserIconPath } from './browser-icons'
+import { agentLine } from './panel-agents'
 import {
   afterEach,
   assert,
@@ -267,6 +268,7 @@ test('keeps nested file folders open and reuses listings until refreshed', async
       'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
       'ide.request': (input: unknown) => {
         const q = input as { action: string; directory: string; file: string }
+        if (q.action === 'vscode') return null
         if (q.action === 'reveal') {
           opened.push(q.file)
           return true
@@ -333,4 +335,249 @@ test('matches project names and compound suffixes before general file extensions
   assert.equal(browserIconPath('test', true), 'assets/material/folder-test.png')
   assert.equal(browserIconPath('.git', true), undefined)
   assert.equal(browserIconPath('file.unknown'), undefined)
+})
+
+test('puts the debugger controls first while the app is paused', async () => {
+  const ops: string[] = []
+  const project = {
+    workspaceId: 'ws-1',
+    workspaceName: 'my_flutter_app',
+    workspacePath: '/repo/my_flutter_app',
+    isFlutterProject: true,
+    packageName: 'my_flutter_app',
+    activeTerminalId: null,
+    running: false
+  }
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState({ project }),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'ide.request': (input: unknown) => {
+        const { action, op } = input as { action: string; op: string }
+        if (action === 'debug') ops.push(op)
+        return op
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  await panel.press({ role: 'button', text: 'Debug' })
+  const running = { ...project, running: true, canReload: true, sessionState: 'running' }
+  await panel.post('flutter.stateChanged', makeState({ project: { ...running, debugState: 'running' } }))
+  await panel.press({ role: 'button', text: 'Pause' })
+  await panel.post('flutter.stateChanged', makeState({ project: { ...running, debugState: 'paused' } }))
+  await panel.press({ role: 'button', text: 'Step over' })
+  await panel.press({ role: 'button', text: 'Continue' })
+  assert.deepEqual(ops, ['start', 'pause', 'next', 'continue'])
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('shows which required checks are left and opens what needs work', async () => {
+  const calls: any[] = []
+  const check = (id: string, required: boolean, state: string, count = 0, extra = 0, items: object[] = []) =>
+    ({ id, required, state, count, extra, items, at: 1 })
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState({ project: { workspaceId: 'ws-1', workspaceName: 'a', workspacePath: '/repo/a', isFlutterProject: true, packageName: 'a', activeTerminalId: null, running: false } }),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'review.list': () => [{ pinned: true, resolved: false }, { pinned: true, resolved: true }],
+      'ide.request': (input: unknown) => {
+        const q = input as any
+        calls.push(q)
+        if (q.action === 'issues')
+          return { branch: 'feat/abc-12', keys: ['ABC-12'], urls: ['https://issues.example/ABC-12'] }
+        if (q.action === 'pullRequest')
+          return {
+            number: 7, title: 'Login', url: 'https://example/pull/7', state: 'OPEN', draft: false,
+            decision: 'REVIEW_REQUIRED', reviews: [{ author: 'kim', state: 'COMMENTED' }],
+            checks: { passed: 2, failed: 1, pending: 0, failures: [{ name: 'lint', url: 'https://example/ci' }] }
+          }
+        if (q.op !== 'status') return true
+        return {
+          base: 'origin/main', files: 3, goal: null, running: false,
+          checks: [
+            check('format', true, 'passed', 0, 2),
+            check('analysis', true, 'failed', 1, 0, [{ file: 'lib/a.dart', line: 7, text: 'Broken' }]),
+            check('tests', true, 'outdated', 0, 4),
+            check('coverage', false, 'passed', 75, 50)
+          ]
+        }
+      }
+    }
+  })
+  panel = await mount(panelModule, { host, locale: 'ko-KR' })
+  await panel.press({ label: '작업 현황' })
+  await new Promise((done) => setTimeout(done, 30))
+  assert.ok(JSON.stringify(panel.tree()).includes('필수 4개 중 1개 통과'))
+  assert.ok(panel.find({ text: '고정한 질문 1개' }))
+  assert.ok(panel.find({ text: '전체 75% · 변경한 파일 50%' }))
+  await panel.press({ text: /Broken/ })
+  assert.deepEqual([calls.at(-1).action, calls.at(-1).file, calls.at(-1).line], ['reveal', 'lib/a.dart', 6])
+  await panel.press({ text: '지금 확인' })
+  await new Promise((done) => setTimeout(done, 30))
+  assert.ok(calls.some((q) => q.action === 'work' && q.op === 'check'))
+  // GitHub is only asked when the button is pressed.
+  assert.ok(!calls.some((q) => q.action === 'pullRequest'))
+  await panel.press({ text: 'PR 조회' })
+  await new Promise((done) => setTimeout(done, 30))
+  assert.ok(panel.find({ text: '열림 · 리뷰 필요 · CI 통과 2개, 실패 1개, 진행 중 0개' }))
+  await panel.press({ text: '요약 만들기' })
+  const drawn = JSON.stringify(panel.tree())
+  for (const line of ['- 테스트: 다시 확인 필요 (통과 4개, 실패 0개)', '- 커버리지: 전체 75%', '- https://issues.example/ABC-12', 'PR: https://example/pull/7'])
+    assert.ok(drawn.includes(line), line)
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('an attachment is copied for any chat, and the Agents tab shows progress', async () => {
+  const copied: string[] = []
+  const started: any[] = []
+  const tree = () => JSON.stringify(panel!.tree())
+  const settle = (ms = 30) => new Promise((done) => setTimeout(done, ms))
+  let refuse = false
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'review.devices': () => ['phone'],
+      'review.apps': () => [{ name: 'app', uid: '10123' }],
+      'review.logs': (q: any) => {
+        if (q.action === 'start') started.push(q)
+        return started.length
+          ? { id: 's', serial: 'phone', state: 'live', rows: [{ seq: 1, text: '12-24 10:00:00.000 1 1 I app: hello' }] }
+          : null
+      },
+      'review.copy': (q: any) => {
+        if (refuse) throw Error('CLIPBOARD_UNAVAILABLE')
+        copied.push(q.text)
+        return true
+      },
+      'ide.request': (input: unknown) => {
+        const q = input as any
+        if (q.action === 'agents')
+          return {
+            agents: [
+              { id: 'a', title: 'Fix login', state: 'working', since: Date.now() - 12 * 60000, workspace: 'feat/x',
+                tool: 'Bash', detail: 'flutter test', commands: 0, helpers: 2 }
+            ],
+            plans: [{ file: 'docs/plan.md', done: 7, total: 12 }],
+            runs: [{ id: 'r', title: 'Release', done: 3, total: 5, running: 1, stuck: [{ text: 'Which API?', state: 'decision' }] }]
+          }
+        return null
+      }
+    }
+  })
+  panel = await mount(panelModule, { host, locale: 'ko-KR' })
+  await panel.select({ label: '실행 도구' }, 'logcat')
+  // Orca refuses a Select with an empty option value.
+  assert.ok(!/"value":""\s*,\s*"label"/.test(tree()))
+  await panel.press({ text: '기기 조회' })
+  await settle()
+  await panel.select({ label: 'Android 앱' }, '10123')
+  await panel.select({ label: 'Android 앱' }, 'all')
+  await panel.press({ text: '수집 시작' })
+  await settle()
+  assert.equal(started.at(-1).uid, '')
+  await panel.select({ label: '로그 레벨' }, 'E')
+  assert.equal(panel.find({ label: '12-24 10:00:00.000 1 1 I app: hello' }), null)
+  await panel.select({ label: '로그 레벨' }, 'all')
+  assert.ok(panel.find({ label: '12-24 10:00:00.000 1 1 I app: hello' }))
+  assert.equal(panel.find({ label: '질문' }), null)
+  await panel.type({ label: '첨부 내용' }, 'E crash')
+  refuse = true
+  await panel.press({ text: '복사' })
+  await settle()
+  assert.ok(tree().includes('복사하지 못했습니다'))
+  refuse = false
+  await panel.press({ text: '복사' })
+  await settle()
+  assert.deepEqual(copied, ['E crash'])
+  assert.ok(panel.find({ text: '복사됨' }))
+  // Text edited after copying has not been copied yet.
+  await panel.type({ label: '첨부 내용' }, 'E other')
+  assert.ok(panel.find({ text: '복사' }))
+  await panel.press({ label: '에이전트' })
+  await settle()
+  const row = (state: string, ago: number) =>
+    agentLine({ id: '', title: '', state, since: 1e9 - ago * 60000, workspace: '', tool: '', detail: '', commands: 0, helpers: 0 } as any, 1e9, true)
+  assert.deepEqual(
+    [row('done', 0), row('done', 90), row('background', 0), row('background', 9), row('working', 0), row('waiting', 3)],
+    ['방금', '1시간 전', '방금 답변 완료', '9분 전 답변 완료', '방금 시작', '3분째']
+  )
+  for (const text of ['feat/x · 12분째 · 하위 에이전트 2개 실행 중', '지금: 명령 실행 · flutter test', '결정 필요', 'Which API?'])
+    assert.ok(panel.find({ text }), text)
+  for (const label of ['오케스트레이션 작업 5개 중 3개 완료', '체크리스트 12개 중 7개 완료'])
+    assert.ok(JSON.stringify(panel.tree()).includes(label), label)
+  await panel.press({ label: '작업 현황' })
+  assert.ok(!JSON.stringify(panel.tree()).includes('Fix login'))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('VS Code settings are offered once and imported after a review', async () => {
+  const settle = () => new Promise((done) => setTimeout(done, 30))
+  const profile = { folder: '.', entry: 'lib/dev.dart', device: '', flavor: 'dev', mode: 'debug', args: [], autoReload: false }
+  let asked = false
+  let stale = true
+  const sent: any[] = []
+  const scan = {
+    id: '1',
+    files: [{ file: '.vscode/settings.json' }, { file: '.vscode/launch.json' }],
+    settings: [
+      { key: 'formatOnSave', from: true, to: false, untouched: true },
+      { key: 'formatLineLength', from: 100, to: 120, untouched: false }
+    ],
+    configs: [
+      { name: 'Dev', profile, replaces: false, ignored: ['env'] },
+      { name: 'App', profile, replaces: true, ignored: [] }
+    ],
+    skipped: [{ name: 'dart.sdkPath', reason: 'missing' }, { name: 'dart.previewLsp', reason: 'unsupported' }],
+    hasMain: false
+  }
+  const host = mockHost({
+    requests: {
+      'flutter.state': () => makeState(),
+      'flutter.searchSymbols': () => ({ symbols: [], total: 0 }),
+      'ide.request': (input: unknown) => {
+        const q = input as any
+        if (q.action === 'vscode') return { ...scan, offer: !asked }
+        if (q.action === 'vscodeDismiss') return (asked = true)
+        if (q.action === 'vscodeImport') {
+          sent.push(q)
+          if (stale) return (stale = false)
+          return (asked = true)
+        }
+        return null
+      }
+    }
+  })
+  panel = await mount(panelModule, { host, locale: 'ko-KR' })
+  await settle()
+  const tree = () => JSON.stringify(panel!.tree())
+  assert.ok(tree().includes('실행 구성 2개, 편집기 설정 2개를 가져올 수 있습니다'))
+  await panel.press({ text: '확인하고 가져오기' })
+  await settle()
+  for (const text of ['적용하지 않는 항목: env', '켜짐 → 꺼짐', '100 → 120', '가져올 수 없음: dart.sdkPath · SDK를 찾을 수 없습니다', 'dart.previewLsp'])
+    assert.ok(tree().includes(text), text)
+  // Values someone already set, or saved under the same name, are not replaced unless chosen.
+  await panel.press({ text: '선택한 항목 가져오기' })
+  await settle()
+  assert.deepEqual([sent[0].settings, sent[0].configs, sent[0].main], [['formatOnSave'], ['Dev'], 'Dev'])
+  assert.ok(tree().includes('그사이 설정이 바뀌었습니다'))
+  await panel.toggle({ label: '한 줄 최대 길이' })
+  await panel.select({ label: 'F5로 실행할 구성' }, ':keep')
+  await panel.press({ text: '선택한 항목 가져오기' })
+  await settle()
+  assert.deepEqual([sent[1].settings, sent[1].configs, sent[1].main], [['formatOnSave', 'formatLineLength'], ['Dev'], ''])
+  assert.ok(tree().includes('실행 구성 1개와 편집기 설정 2개를 가져왔습니다'))
+  await panel.press({ text: '닫기' })
+  assert.equal(panel.find({ text: '확인하고 가져오기' }), null)
+  await panel.press({ label: '설정' })
+  await panel.press({ text: '설정 확인' })
+  await settle()
+  assert.ok(panel.find({ text: '선택한 항목 가져오기' }))
+  await panel.press({ text: '취소' })
+  assert.ok(panel.find({ text: '설정 확인' }))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.refusals, [])
 })

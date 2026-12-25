@@ -6,11 +6,15 @@ import type { AnalyzeIssue } from './protocol'
 export class LanguageWorkspace {
   private peer?: SdkPeer
   private ready?: Promise<void>
+  private commandEdit: any = null
+  private commands: Promise<unknown> = Promise.resolve()
   readonly docs = new Map<
     string,
     { owner: string; text: string; version: number }
   >()
   readonly diagnostics = new Map<string, any[]>()
+  /** Names for the closing brackets of multi-line calls and lists, once known for the current text. */
+  readonly closingLabels = new Map<string, any[]>()
   constructor(
     readonly root: string,
     private bin: string,
@@ -24,6 +28,10 @@ export class LanguageWorkspace {
         this.root,
         false,
         (method, p) => {
+          if (method === 'dart/textDocument/publishClosingLabels') {
+            if (this.docs.has(p.uri)) this.closingLabels.set(p.uri, p.labels)
+            return
+          }
           if (method !== 'textDocument/publishDiagnostics') return
           const doc = this.docs.get(p.uri)
           if (!doc || (p.version != null && p.version !== doc.version)) return
@@ -35,8 +43,15 @@ export class LanguageWorkspace {
             this.peer = undefined
             this.ready = undefined
             this.diagnostics.clear()
+            this.closingLabels.clear()
             this.changed()
           }
+        },
+        (method, params) => {
+          if (method !== 'workspace/applyEdit') return
+          // Never applied here: the editor that ran the command puts it in its buffer.
+          this.commandEdit = params.edit
+          return { applied: true }
         }
       )
       this.peer = peer
@@ -44,9 +59,10 @@ export class LanguageWorkspace {
         .request('initialize', {
           processId: process.pid,
           rootUri: pathToFileURL(this.root).href,
+          initializationOptions: { closingLabels: true },
           capabilities: {
             general: { positionEncodings: ['utf-16'] },
-            workspace: { workspaceEdit: { documentChanges: true } },
+            workspace: { applyEdit: true, workspaceEdit: { documentChanges: true } },
             textDocument: {
               documentSymbol: { hierarchicalDocumentSymbolSupport: true },
               publishDiagnostics: { versionSupport: true },
@@ -109,6 +125,7 @@ export class LanguageWorkspace {
     if (prior?.version === version) return
     this.docs.set(uri, { owner, text, version })
     this.diagnostics.delete(uri)
+    this.closingLabels.delete(uri)
     if (prior)
       peer.notify('textDocument/didChange', {
         textDocument: { uri, version },
@@ -124,6 +141,7 @@ export class LanguageWorkspace {
     if (this.docs.get(uri)?.owner !== owner) return
     this.docs.delete(uri)
     this.diagnostics.delete(uri)
+    this.closingLabels.delete(uri)
     this.peer?.notify('textDocument/didClose', { textDocument: { uri } })
     this.changed()
   }
@@ -147,6 +165,24 @@ export class LanguageWorkspace {
     })
     validate()
     return result
+  }
+  /** Runs a refactoring command and returns the edit it asks for, without applying it. */
+  async command(uri: string, owner: string, version: number, command: string, args: unknown[]) {
+    const current = () => {
+      const doc = this.docs.get(uri)
+      if (doc?.owner !== owner || doc.version !== version) throw Error('Document changed')
+    }
+    // One at a time: an edit names its document but not the command it came from.
+    const task = this.commands.catch(() => {}).then(async () => {
+      current()
+      const peer = await this.connect()
+      this.commandEdit = null
+      await peer.request('workspace/executeCommand', { command, arguments: args })
+      current()
+      return this.commandEdit
+    })
+    this.commands = task
+    return task
   }
   issues(): AnalyzeIssue[] {
     return [...this.diagnostics].flatMap(([uri, list]) =>

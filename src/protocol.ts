@@ -126,6 +126,8 @@ export interface ProjectInfo {
   running: boolean
   sessionState?: string
   canReload?: boolean
+  /** The debugger of the managed session: off, connecting, running or paused. */
+  debugState?: string
 }
 
 export type NavDisplayMode = 'icon-only' | 'icon-label'

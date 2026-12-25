@@ -274,6 +274,31 @@
         "when": "workspace"
       },
       {
+        "id": "flutter.debugStart",
+        "title": "Flutter: Start Debugging or Continue",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.debugPause",
+        "title": "Flutter: Pause Debugging",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.debugStepOver",
+        "title": "Flutter: Step Over",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.debugStepInto",
+        "title": "Flutter: Step Into",
+        "when": "workspace"
+      },
+      {
+        "id": "flutter.debugStepOut",
+        "title": "Flutter: Step Out",
+        "when": "workspace"
+      },
+      {
         "id": "flutter.pubGet",
         "title": "Flutter: Pub Get",
         "when": "workspace"
@@ -395,6 +420,13 @@
         "type": "string",
         "default": "",
         "placeholder": "--flavor dev"
+      },
+      {
+        "key": "inlineSuggestions",
+        "title": "Inline AI suggestions",
+        "description": "Alt+\\ in Dart Navigator sends the code around the cursor to Codex and shows a suggestion. Nothing is sent without that key.",
+        "type": "boolean",
+        "default": false
       },
       {
         "key": "showDotFolders",

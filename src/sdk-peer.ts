@@ -20,7 +20,9 @@ export class SdkPeer {
     cwd: string,
     private readonly dap: boolean,
     private readonly event: (name: string, body: any) => void,
-    private readonly closed: (reason: string) => void
+    private readonly closed: (reason: string) => void,
+    /** Answers a request from the SDK; undefined leaves the default answer. */
+    private readonly answer: (method: string, params: any) => unknown = () => undefined
   ) {
     this.child = spawn(bin, args, { cwd, stdio: 'pipe' })
     let stderr = ''
@@ -50,9 +52,10 @@ export class SdkPeer {
           this.buffer = this.buffer.subarray(start + size)
           if (m.method && m.id !== undefined) {
             const result =
-              m.method === 'workspace/configuration'
+              this.answer(m.method, m.params) ??
+              (m.method === 'workspace/configuration'
                 ? m.params.items.map(() => null)
-                : null
+                : null)
             this.write({ jsonrpc: '2.0', id: m.id, result })
           } else if (m.method || m.type === 'event')
             this.event(m.method ?? m.event, m.params ?? m.body)
